@@ -100,7 +100,7 @@ func (g *exampleGen) scalarValue(t reflect.Type, path string) any {
 	case reflect.String:
 		return g.stringValue(path, ds)
 	case reflect.Bool:
-		return g.faker.Rand.Bool.Evenly()
+		return g.faker.Bool().Evenly()
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		return g.intValue(ds)
@@ -122,18 +122,18 @@ func (g *exampleGen) stringValue(path string, ds []rule.Descriptor) string {
 	var s string
 	switch {
 	case strings.Contains(leaf, "email"):
-		s = g.faker.Internet.Email()
+		s = g.faker.Internet().Email()
 	case leaf == "id" || strings.HasSuffix(leaf, "_id") ||
 		strings.Contains(leaf, "uuid") || strings.Contains(leaf, "ulid"):
 		s = g.idValue(leaf)
 	case strings.Contains(leaf, "name"):
-		s = g.faker.Person.Name()
+		s = g.faker.Person().Name()
 	case strings.Contains(leaf, "url"):
-		s = g.faker.Internet.URL()
+		s = g.faker.Internet().URL()
 	case strings.HasSuffix(leaf, "_at") || strings.Contains(leaf, "time") || strings.Contains(leaf, "date"):
 		s = fixtureTime
 	default:
-		s = g.faker.Lorem.Word()
+		s = g.faker.Lorem().Word()
 	}
 
 	return applyLength(s, ds)
@@ -157,7 +157,7 @@ func (g *exampleGen) intValue(ds []rule.Descriptor) int {
 	if lo > hi {
 		hi = lo
 	}
-	return g.faker.Rand.Num.IntBt(lo, hi)
+	return g.faker.Num().IntBt(lo, hi)
 }
 
 // floatValue は制約(min/max/between)を満たす浮動小数を生成する。
@@ -178,7 +178,7 @@ func (g *exampleGen) floatValue(ds []rule.Descriptor) float64 {
 	if lo > hi {
 		hi = lo
 	}
-	return g.faker.Rand.Num.Float64Bt(lo, hi)
+	return g.faker.Num().Float64Bt(lo, hi)
 }
 
 // idValue は id 系フィールドの値を「プレフィックス_接尾辞」で組み立てる。

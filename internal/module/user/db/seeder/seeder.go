@@ -23,21 +23,21 @@ func (s *UserSeeder) TableName() string { return "users" }
 //     これにより、`model`の型をそのまま使いながら、seedの際にカスタム型の値を適切に変換することができる。
 func (s *UserSeeder) Seed(f faker.Faker) []model.User {
 	now := time.Now()
-	nickName1 := sql.NullString{String: f.Person.FirstName(), Valid: true}
-	birthDate1 := f.Rand.Time.Past()
-	gender1 := f.Rand.Num.IntBt(1, 2)
+	nickName1 := sql.NullString{String: f.Person().FirstName(), Valid: true}
+	birthDate1 := f.Time().Past()
+	gender1 := f.Num().IntBt(1, 2)
 
 	return []model.User{
 		{
-			Name:      f.Person.Name(),
+			Name:      f.Person().Name(),
 			Nickname:  nickName1,
 			Birthdate: &birthDate1,
 			Gender:    &gender1,
 			CreatedAt: now,
 			UpdatedAt: now,
 		},
-		{Name: f.Person.Name(), CreatedAt: now, UpdatedAt: now},
-		{Name: f.Person.Name()}, // null以外のフィールドで、ゼロ値の場合は、カラムに設定された`DEFAULT`が適用される
+		{Name: f.Person().Name(), CreatedAt: now, UpdatedAt: now},
+		{Name: f.Person().Name()}, // null以外のフィールドで、ゼロ値の場合は、カラムに設定された`DEFAULT`が適用される
 	}
 }
 
