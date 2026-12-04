@@ -12,6 +12,7 @@ import (
 	"github.com/ensoria/ensoria-template/internal/plamo/wskit"
 	"github.com/ensoria/rest/pkg/rest"
 	"github.com/ensoria/websocket/pkg/wsconfig"
+	"github.com/ensoria/websocket/pkg/wsorigin"
 	"github.com/ensoria/websocket/pkg/wsrouter"
 	"go.uber.org/fx"
 )
@@ -42,8 +43,8 @@ const defaultModule = "default"
 // (wskit.CallerWatch): a token's connection ends at its exp, and a session's or
 // an API key's is asked about again every settings.RecheckInterval — ended
 // when the credential is gone, or when the caller no longer meets the channel.
-// Every OnMessage, OnClose and OnError sees the caller the latest recheck
-// found. Raw channels are watched the same way. Nil settings means the
+// Every OnMessage, OnPong, OnClose and OnError sees the caller the latest
+// recheck found. Raw channels are watched the same way. Nil settings means the
 // configuration's defaults.
 //
 // The trusted origins are taken as an argument rather than read here, so that
@@ -54,7 +55,9 @@ const defaultModule = "default"
 // the browser attached to it — and refusing it is not optional the way it is
 // for an ordinary GET: the same-origin policy does not apply to WebSocket
 // connections, so a page anywhere can open one and read everything it carries.
-// See middleware.UpgradeOrigin.
+// See middleware.UpgradeOrigin. The same policy is set on every module's
+// Upgrader, so the library refuses such a handshake at the upgrade as well,
+// whatever happens to the guards.
 func CreateWSRouter(
 	modules []*wskit.Module,
 	verifier authkit.Verifier,
@@ -76,7 +79,8 @@ func CreateWSRouter(
 		return nil, err
 	}
 
-	deps := &upgradeGuardDeps{origins: origins, verifier: verifier, scopes: scopes, claims: claims, watch: watch}
+	policy := originPolicy(origins)
+	deps := &upgradeGuardDeps{policy: policy, verifier: verifier, scopes: scopes, claims: claims, watch: watch}
 	runtime := make([]*wsconfig.Module, 0, len(modules))
 	for _, m := range modules {
 		rm := m.RuntimeModule()
@@ -85,6 +89,9 @@ func CreateWSRouter(
 			guards = append(guards, g.Build(deps, m))
 		}
 		rm.HTTPMiddlewares = append(guards, rm.HTTPMiddlewares...)
+		// A copy of the one policy. The Allowed slice is shared, which is
+		// safe because nothing changes it once the router is built.
+		rm.Upgrader.Origin = *policy
 		watch.Install(rm, m.Security())
 		runtime = append(runtime, rm)
 	}
@@ -92,6 +99,19 @@ func CreateWSRouter(
 	return &wsrouter.Router{
 		Modules: runtime,
 	}, nil
+}
+
+// originPolicy is the origin rule for every handshake, built from the origins
+// the deployment claims. The guard in front of the channels and the library's
+// own check at the upgrade are both given it, so that the two cannot judge a
+// handshake differently.
+//
+// ⚠ Both halves of the setting are carried over: the origins written out, and
+// whether the wildcard claims every other one. A deployment that writes the
+// wildcard has to keep working, and one that writes a list has to keep
+// refusing everything off it.
+func originPolicy(origins *middleware.Origins) *wsorigin.Policy {
+	return &wsorigin.Policy{Allowed: origins.Named(), AllowAny: origins.Wildcard()}
 }
 
 // The names the generated document gives the handlers every handshake passes
@@ -112,7 +132,7 @@ type upgradeGuard struct {
 
 // upgradeGuardDeps is what the guards are built from.
 type upgradeGuardDeps struct {
-	origins  *middleware.Origins
+	policy   *wsorigin.Policy
 	verifier authkit.Verifier
 	scopes   authkit.ScopeExpander
 	claims   *initiator.ClaimSet
@@ -131,7 +151,7 @@ type upgradeGuardDeps struct {
 var upgradeGuardChain = []upgradeGuard{
 	{
 		Name:  GuardUpgradeOrigin,
-		Build: func(d *upgradeGuardDeps, _ *wskit.Module) rest.Handler { return middleware.UpgradeOrigin(d.origins) },
+		Build: func(d *upgradeGuardDeps, _ *wskit.Module) rest.Handler { return middleware.UpgradeOrigin(d.policy) },
 	},
 	{
 		Name: GuardAuthUpgrade,

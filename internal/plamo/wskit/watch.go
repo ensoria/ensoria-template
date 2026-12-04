@@ -111,9 +111,9 @@ const jitterDivisor = 5
 // for, exp included, and that exp is not the session's.
 //
 // The caller a handler reads (authkit.PrincipalFrom, initiator.From) is the
-// one the latest recheck found, for every OnMessage, OnClose and OnError —
-// including a message's own declaration (MessageSecurity), which is judged
-// against it.
+// one the latest recheck found, for every OnMessage, OnPong, OnClose and
+// OnError — including a message's own declaration (MessageSecurity), which is
+// judged against it.
 //
 // It takes two calls to put in front of a module, and both are needed: Track
 // among the pre-upgrade handlers, after the authentication and the channel's
@@ -177,12 +177,13 @@ func (w *CallerWatch) Track() rest.Handler {
 
 // Install puts the watch on a module, outermost in each chain, so that the
 // module's own middlewares already see the current caller: OnOpen starts
-// following the connection, and OnMessage, OnClose and OnError put the
+// following the connection, and OnMessage, OnPong, OnClose and OnError put the
 // current caller on their context. security is the channel's declaration,
 // which a rechecked caller has to go on meeting.
 func (w *CallerWatch) Install(m *wsconfig.Module, security *SecuritySpec) {
 	m.OnOpenMiddlewares = append([]wsconfig.OnOpenMiddleware{w.follow(security)}, m.OnOpenMiddlewares...)
 	m.OnMessageMiddlewares = append([]wsconfig.OnMessageMiddleware{currentOnMessage}, m.OnMessageMiddlewares...)
+	m.OnPongMiddlewares = append([]wsconfig.OnPongMiddleware{currentOnPong}, m.OnPongMiddlewares...)
 	m.OnCloseMiddlewares = append([]wsconfig.OnCloseMiddleware{currentOnClose}, m.OnCloseMiddlewares...)
 	m.OnErrorMiddlewares = append([]wsconfig.OnErrorMiddleware{currentOnError}, m.OnErrorMiddlewares...)
 }
@@ -342,6 +343,12 @@ func current(ctx context.Context) context.Context {
 
 func currentOnMessage(next wsconfig.OnMessageHandler) wsconfig.OnMessageHandler {
 	return func(ctx context.Context, event *wsevent.Message) error {
+		return next(current(ctx), event)
+	}
+}
+
+func currentOnPong(next wsconfig.OnPongHandler) wsconfig.OnPongHandler {
+	return func(ctx context.Context, event *wsevent.Pong) error {
 		return next(current(ctx), event)
 	}
 }

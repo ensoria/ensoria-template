@@ -48,7 +48,8 @@ type envelope struct {
 // language preference.
 func serve(module *wskit.Module, header http.Header) (*websocket.Conn, func()) {
 	GinkgoHelper()
-	srv := wsserver.New(module.RuntimeModule())
+	srv, err := wsserver.New(module.RuntimeModule())
+	Expect(err).NotTo(HaveOccurred())
 	mux := http.NewServeMux()
 	mux.HandleFunc(testPath, srv.Handler())
 	ts := httptest.NewServer(mux)
@@ -462,8 +463,13 @@ var _ = Describe("NewModule", func() {
 		Expect(wrapped).To(BeTrue())
 	})
 
+	// The receivers run inside the dispatcher, which is the module's OnMessage,
+	// so a receiver's error is reported as the handler's own and not as a
+	// middleware's.
 	It("lets Configure set the other lifecycle handlers, including OnError", func() {
-		var errorPhase wserror.ErrorType
+		// OnError runs on the connection's goroutine, so what it saw is handed
+		// over rather than written to a variable the spec reads.
+		reported := make(chan wserror.ErrorType, 1)
 		module := echoChannel(func(c *wskit.Channel) {
 			c.Receive = []*wskit.Receiver{
 				wskit.Receive[echo]("test.echo", wskit.ReceiveOpts{},
@@ -474,7 +480,10 @@ var _ = Describe("NewModule", func() {
 			c.Configure = func(m *wsconfig.Module) {
 				m.Heartbeat.Disable = true
 				m.OnError = func(_ context.Context, event *wsevent.Error) error {
-					errorPhase = event.ErrorType
+					select {
+					case reported <- event.ErrorType:
+					default:
+					}
 					return nil
 				}
 			}
@@ -487,8 +496,7 @@ var _ = Describe("NewModule", func() {
 		_, _, err := cli.ReadMessage()
 		Expect(err).To(HaveOccurred())
 
-		Eventually(func() wserror.ErrorType { return errorPhase }).
-			Should(Equal(wserror.OnMessageMiddleware))
+		Eventually(reported).Should(Receive(Equal(wserror.OnMessage)))
 	})
 
 	It("keeps the declared receivers, for the startup checks to read", func() {

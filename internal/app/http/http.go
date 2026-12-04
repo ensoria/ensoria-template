@@ -33,12 +33,10 @@ func NewHTTPApp(envVal *string) func(lc dikit.LC, shutdowner dikit.Shutdowner, h
 			return nil, fmt.Errorf("default config parameters not found: %w", err)
 		}
 
-		// HTTPパイプラインとWebSocketルータを同一のmuxに登録する。
-		// グローバルなhttp.DefaultServeMuxを使わないことで、ハンドラを分離でき、
-		// テストの並列化や複数サーバの起動が可能になる。
-		mux := http.NewServeMux()
-		httpPipeline.Register(mux)
-		wsRouter.Register(mux)
+		mux, err := newMux(httpPipeline, wsRouter)
+		if err != nil {
+			return nil, err
+		}
 
 		httpSrv := &http.Server{
 			Addr:    fmt.Sprintf(":%d", params.Server.Port),
@@ -56,6 +54,24 @@ func NewHTTPApp(envVal *string) func(lc dikit.LC, shutdowner dikit.Shutdowner, h
 		RegisterHTTPServerLifecycle(lc, shutdowner, httpSrv, wsRouter)
 		return httpSrv, nil
 	}
+}
+
+// newMux puts the HTTP pipeline and the WebSocket channels on one mux. A mux of
+// its own rather than http.DefaultServeMux keeps the handlers isolated, so that
+// tests can run in parallel and one process can run several servers.
+//
+// A channel configured in a way that can never work as written, such as an
+// allowed origin no browser would send, fails the WebSocket registration, and
+// then no channel is registered at all. The failure is returned rather than
+// ignored: ignoring it would leave every channel answering 404, with nothing
+// said at startup.
+func newMux(httpPipeline *pipeline.HTTP, wsRouter *wsrouter.Router) (*http.ServeMux, error) {
+	mux := http.NewServeMux()
+	httpPipeline.Register(mux)
+	if err := wsRouter.Register(mux); err != nil {
+		return nil, fmt.Errorf("registering the WebSocket channels: %w", err)
+	}
+	return mux, nil
 }
 
 func CreateHTTPPipeline(envVal *string) func(

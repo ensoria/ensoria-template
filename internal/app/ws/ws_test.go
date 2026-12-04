@@ -154,6 +154,36 @@ var _ = Describe("CreateWSRouter", func() {
 		Expect(res).NotTo(BeNil())
 		Expect(res.Code).To(Equal(http.StatusForbidden), "the credential check answered first")
 	})
+
+	// The library checks the origin again at the upgrade, with its Upgrader's
+	// policy, and its zero value accepts this host only. A deployment whose
+	// frontend is elsewhere is served only if every module is given the
+	// deployment's origins, wildcard included.
+	DescribeTable("gives every module's Upgrader the origins the deployment claims",
+		func(allowOrigin string, allowed []string, allowAny bool) {
+			modules := []*wskit.Module{
+				wskit.NewModule(&wskit.Channel{Path: "/ws/one"}),
+				wskit.Raw(wsconfig.NewDefaultModule("/ws/two"), nil),
+			}
+
+			mustRouter(wsApp.CreateWSRouter(modules, allowingVerifier{}, middleware.ParseOrigins(allowOrigin), nil, nil, nil))
+
+			for _, module := range modules {
+				policy := module.RuntimeModule().Upgrader.Origin
+				Expect(policy.Allowed).To(Equal(allowed), "module %s", module.RuntimeModule().Path)
+				Expect(policy.AllowAny).To(Equal(allowAny), "module %s", module.RuntimeModule().Path)
+				Expect(policy.AlsoAllow).To(BeNil(), "module %s", module.RuntimeModule().Path)
+			}
+		},
+		Entry("nothing for the same-origin deployment", "", nil, false),
+		Entry("the origins written out", "https://app.example.test, https://admin.example.test",
+			[]string{"https://app.example.test", "https://admin.example.test"}, false),
+		Entry("every origin for the wildcard", "*", nil, true),
+		// Without cookie authentication the two may be combined: anyone may
+		// read, and only the named origins may change state over HTTP.
+		Entry("both when the wildcard is written beside an origin", "https://app.example.test, *",
+			[]string{"https://app.example.test"}, true),
+	)
 })
 
 // verifierFor reports the credential kinds a verifier can check, and treats

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/ensoria/ensoria-template/internal/plamo/authkit"
 	"github.com/ensoria/ensoria-template/internal/plamo/sessionkit"
 	"github.com/ensoria/ensoria-template/internal/plamo/wskit"
+	"github.com/ensoria/rest/pkg/rest"
 	"github.com/ensoria/websocket/pkg/wsconfig"
 	"github.com/ensoria/websocket/pkg/wsevent"
 	"github.com/golang-jwt/jwt/v5"
@@ -98,7 +100,7 @@ func serveChannel(cfg *appconfig.Auth, origins *middleware.Origins, security *ws
 	// reaches.
 	router := mustRouter(wsApp.CreateWSRouter([]*wskit.Module{wskit.NewModule(channel)}, verifier, origins, nil, nil, settings))
 	mux := http.NewServeMux()
-	router.Register(mux)
+	Expect(router.Register(mux)).To(Succeed())
 	return httptest.NewServer(mux), store, opened
 }
 
@@ -107,6 +109,43 @@ func serveChannel(cfg *appconfig.Auth, origins *middleware.Origins, security *ws
 func dial(server *httptest.Server, headers http.Header) (*websocket.Conn, *http.Response, error) {
 	url := "ws" + strings.TrimPrefix(server.URL, "http") + e2eWSPath
 	return websocket.DefaultDialer.Dial(url, headers)
+}
+
+// serveWithoutOriginGuard serves a public channel as CreateWSRouter builds it
+// for origins, minus the origin guard, leaving the library's own check of the
+// origin as the only one. reached receives when a handshake gets past every
+// guard that is left, which tells a refusal by the library from one by a guard.
+func serveWithoutOriginGuard(origins *middleware.Origins) (*httptest.Server, <-chan struct{}) {
+	GinkgoHelper()
+
+	reached := make(chan struct{}, 1)
+	channel := &wskit.Channel{
+		Path:     e2eWSPath,
+		Security: &wskit.SecuritySpec{Public: true},
+		Configure: func(m *wsconfig.Module) {
+			// The channel's own middlewares run after the guards.
+			m.AddHTTPMiddleware(func(*rest.Request) *rest.Response {
+				select {
+				case reached <- struct{}{}:
+				default:
+				}
+				return nil
+			})
+		},
+	}
+	router := mustRouter(wsApp.CreateWSRouter([]*wskit.Module{wskit.NewModule(channel)}, allowingVerifier{}, origins, nil, nil, nil))
+
+	// The guards come first, in the order UpgradeGuardNames gives.
+	guard := slices.Index(wsApp.UpgradeGuardNames(), wsApp.GuardUpgradeOrigin)
+	Expect(guard).NotTo(Equal(-1))
+	module := router.Modules[0]
+	module.HTTPMiddlewares = slices.Delete(module.HTTPMiddlewares, guard, guard+1)
+
+	mux := http.NewServeMux()
+	Expect(router.Register(mux)).To(Succeed())
+	server := httptest.NewServer(mux)
+	DeferCleanup(server.Close)
+	return server, reached
 }
 
 // signIn creates a session and returns the cookie header a browser would send.
@@ -185,12 +224,43 @@ var _ = Describe("a WebSocket upgrade", func() {
 			Consistently(opened).ShouldNot(Receive())
 		})
 
+		// The guard and the library both judge the origin, so this connects
+		// only if both were given the configured origin.
 		It("is served when the origin is the one the configuration names", func() {
 			conn, res, err := dial(server, fromOrigin(e2eWSOrigin, signIn(store)))
 
 			Expect(err).NotTo(HaveOccurred())
 			defer func() { _ = conn.Close() }()
 			Expect(res.StatusCode).To(Equal(http.StatusSwitchingProtocols))
+		})
+
+		// ⚠ The second line. The library checks the origin again at the
+		// upgrade, so a channel stays closed to other sites even if the guard
+		// in front of it is lost.
+		Describe("with the origin guard taken away", func() {
+			var (
+				unguarded *httptest.Server
+				reached   <-chan struct{}
+			)
+			BeforeEach(func() {
+				unguarded, reached = serveWithoutOriginGuard(middleware.ParseOrigins(e2eWSOrigin))
+			})
+
+			It("is still refused, by the library", func() {
+				_, res, err := dial(unguarded, fromOrigin("https://evil.example", http.Header{}))
+
+				Expect(err).To(HaveOccurred())
+				Expect(res.StatusCode).To(Equal(http.StatusForbidden))
+				Expect(reached).To(Receive(), "the handshake was refused before it got past the guards")
+			})
+
+			It("still serves the origin the configuration names", func() {
+				conn, res, err := dial(unguarded, fromOrigin(e2eWSOrigin, http.Header{}))
+
+				Expect(err).NotTo(HaveOccurred())
+				defer func() { _ = conn.Close() }()
+				Expect(res.StatusCode).To(Equal(http.StatusSwitchingProtocols))
+			})
 		})
 	})
 

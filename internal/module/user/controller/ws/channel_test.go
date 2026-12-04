@@ -65,7 +65,7 @@ func serveUserChannel() *httptest.Server {
 	Expect(err).NotTo(HaveOccurred())
 
 	mux := http.NewServeMux()
-	router.Register(mux)
+	Expect(router.Register(mux)).To(Succeed())
 	server := httptest.NewServer(mux)
 	DeferCleanup(server.Close)
 	return server

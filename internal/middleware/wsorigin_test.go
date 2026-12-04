@@ -10,6 +10,7 @@ import (
 	"github.com/ensoria/ensoria-template/internal/middleware"
 	"github.com/ensoria/ensoria-template/internal/plamo/restkit"
 	"github.com/ensoria/rest/pkg/rest"
+	"github.com/ensoria/websocket/pkg/wsorigin"
 )
 
 // handshake builds a WebSocket upgrade addressed to this host, said to come
@@ -22,11 +23,19 @@ func handshake(origin string) *rest.Request {
 	return rest.NewRequest(req)
 }
 
+// handshakeWithEmptyOrigin builds a WebSocket upgrade addressed to this host
+// whose Origin header is present but empty, which no browser sends.
+func handshakeWithEmptyOrigin() *rest.Request {
+	req := httptest.NewRequest(http.MethodGet, siteHost+"/ws/things", nil)
+	req.Header["Origin"] = []string{""}
+	return rest.NewRequest(req)
+}
+
 var _ = Describe("UpgradeOrigin", func() {
 	// The deployment whose frontend is somewhere else.
-	separate := middleware.ParseOrigins("https://app.example.test")
+	separate := &wsorigin.Policy{Allowed: []string{"https://app.example.test"}}
 	// The deployment that serves its own frontend and configures no CORS.
-	sameSite := middleware.ParseOrigins("")
+	sameSite := &wsorigin.Policy{}
 
 	// ⚠ The attack this exists for. An upgrade is a GET, so the cross-origin
 	// check lets it through; the same-origin policy does not apply to WebSocket
@@ -65,7 +74,7 @@ var _ = Describe("UpgradeOrigin", func() {
 	})
 
 	It("allows everything when every origin is claimed", func() {
-		wildcard := middleware.ParseOrigins("*")
+		wildcard := &wsorigin.Policy{AllowAny: true}
 
 		Expect(middleware.UpgradeOrigin(wildcard)(handshake("https://anywhere.example"))).To(BeNil())
 	})
@@ -74,11 +83,27 @@ var _ = Describe("UpgradeOrigin", func() {
 		Expect(middleware.UpgradeOrigin(separate)(handshake("://nonsense"))).NotTo(BeNil())
 	})
 
+	// The guard judges with the library's rule, so it gives the library's
+	// answer in the two cases a hand-written comparison used to answer
+	// differently. No browser sends either, so neither is a change anyone sees.
+	Describe("where it follows the library's rule", func() {
+		// Only an absent header means "not a browser". A present one is read
+		// as an origin, and an empty one names no host.
+		It("refuses an Origin header that is present but empty", func() {
+			Expect(middleware.UpgradeOrigin(separate)(handshakeWithEmptyOrigin())).NotTo(BeNil())
+		})
+
+		// Host names are compared without regard to ASCII case.
+		It("allows this same host written in uppercase", func() {
+			Expect(middleware.UpgradeOrigin(sameSite)(handshake("https://API.Example.Test"))).To(BeNil())
+		})
+	})
+
 	// A GET is exactly what an upgrade is, and the cross-origin check lets
 	// every GET through. Pinning both halves here is what keeps someone from
 	// concluding that one check covers the other.
 	It("catches what the cross-origin check deliberately does not", func() {
-		protection, err := middleware.NewCrossOriginProtection(separate)
+		protection, err := middleware.NewCrossOriginProtection(middleware.ParseOrigins("https://app.example.test"))
 		Expect(err).NotTo(HaveOccurred())
 
 		forged := handshake("https://evil.example")

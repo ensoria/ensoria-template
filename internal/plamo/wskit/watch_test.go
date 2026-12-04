@@ -84,8 +84,18 @@ func watchedServer(module *wskit.Module, watch *wskit.CallerWatch, caller *authk
 	rm.HTTPMiddlewares = append([]rest.Handler{verifiedAs(caller, credential), watch.Track()}, rm.HTTPMiddlewares...)
 	watch.Install(rm, module.Security())
 
+	return serveRuntime(rm)
+}
+
+// serveRuntime serves a runtime module as it is, with nothing put in front of
+// it.
+func serveRuntime(rm *wsconfig.Module) *httptest.Server {
+	GinkgoHelper()
+
+	srv, err := wsserver.New(rm)
+	Expect(err).NotTo(HaveOccurred())
 	mux := http.NewServeMux()
-	mux.HandleFunc(rm.Path, wsserver.New(rm).Handler())
+	mux.HandleFunc(rm.Path, srv.Handler())
 	server := httptest.NewServer(mux)
 	DeferCleanup(server.Close)
 	return server
@@ -368,6 +378,34 @@ var _ = Describe("CallerWatch", func() {
 			Eventually(closedAs).Should(Receive(&caller))
 			Expect(caller.Scopes).To(Equal([]string{"things:read"}))
 		})
+
+		// OnPong is not reached through the message dispatch: it runs on the
+		// read loop, for a control frame, and has a chain of its own.
+		It("is the latest one in OnPong as well", func() {
+			verifier := &answers{}
+			verifier.answer(sessionCaller("things:read"), nil)
+			module := echoChannel(func(c *wskit.Channel) {
+				c.Configure = func(m *wsconfig.Module) {
+					m.Heartbeat.Disable = true
+					// Each pong is answered with the scopes of the caller
+					// OnPong saw.
+					m.OnPong = func(ctx context.Context, event *wsevent.Pong) error {
+						caller, _ := authkit.PrincipalFrom(ctx)
+						return reply.Send(ctx, event.Conn, &echo{Message: strings.Join(caller.Scopes, " ")})
+					}
+				}
+			})
+			server := watchedServer(module, newWatch(verifier, nil), sessionCaller(), authkit.SessionCredential("sid"))
+			cli := dialWatched(server)
+
+			// The handshake's caller held no scopes; the recheck's holds one.
+			Eventually(func() string {
+				Expect(cli.WriteControl(websocket.PongMessage, nil, time.Now().Add(testTimeout))).To(Succeed())
+				var payload echo
+				Expect(json.Unmarshal(nextEnvelope(cli).Data, &payload)).To(Succeed())
+				return payload.Message
+			}).Should(Equal("things:read"))
+		})
 	})
 
 	It("follows nothing for an anonymous connection", func() {
@@ -410,11 +448,7 @@ var _ = Describe("CallerWatch", func() {
 			rm := module.RuntimeModule()
 			rm.HTTPMiddlewares = append([]rest.Handler{verifiedAs(sessionCaller(), authkit.SessionCredential("sid"))}, rm.HTTPMiddlewares...)
 			watch.Install(rm, module.Security())
-			mux := http.NewServeMux()
-			mux.HandleFunc(rm.Path, wsserver.New(rm).Handler())
-			server := httptest.NewServer(mux)
-			DeferCleanup(server.Close)
-			cli := dialWatched(server)
+			cli := dialWatched(serveRuntime(rm))
 
 			Expect(closeCode(cli)).NotTo(Equal(int(websocket.CloseNormalClosure)))
 		})
