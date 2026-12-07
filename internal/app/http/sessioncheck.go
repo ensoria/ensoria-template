@@ -8,6 +8,7 @@ import (
 
 	"github.com/ensoria/config/pkg/appconfig"
 	"github.com/ensoria/config/pkg/env"
+	"github.com/ensoria/ensoria-template/internal/middleware"
 	"github.com/ensoria/ensoria-template/internal/plamo/authkit"
 	"github.com/ensoria/ensoria-template/internal/plamo/restkit"
 	"github.com/ensoria/rest/pkg/rest"
@@ -121,31 +122,45 @@ func checkSessionEndpointsAreServable(session *appconfig.AuthSession, modules []
 		sessionStoreKey, sessionStoreKey, appconfig.AuthSessionStoreRedis)
 }
 
-// checkTrustedOrigins refuses cookie authentication with a wildcard origin.
+// checkTrustedOrigins refuses cookie authentication with a wildcard origin,
+// whether CORS_ALLOW_ORIGIN is the wildcard alone or names it among other
+// origins.
 //
 // ⚠ This is the combination that gives away what the session cookie is for. The
 // browser attaches it to a cross-site request whether or not anyone meant to
 // send it, and CORS_ALLOW_ORIGIN is where this application says which other
-// origin is its own frontend — so a wildcard says every site is, and the
-// cross-origin check has nothing left to refuse.
+// origin is its own frontend — so a wildcard says every site is. The WebSocket
+// upgrade trusts the same list, so it would accept a handshake from any site,
+// cookie attached, and hand that page a connection it can read. (The
+// cross-origin check on ordinary requests is not opened by it: it trusts only
+// the origins written out.)
 //
-// Browsers refuse the same combination themselves: a response cannot carry both
-// Access-Control-Allow-Origin: * and Access-Control-Allow-Credentials: true. So
-// a deployment that reached here was going to fail anyway, in the browser,
-// where the error is a console message rather than a startup failure.
+// The wildcard is found by middleware.ParseOrigins, the reading CORS and the
+// WebSocket upgrade act on, rather than by comparing the whole value with "*".
+// A list with the wildcard among other origins reads as the wildcard there, so
+// a check that saw only the whole value would let the one combination through
+// that it exists to stop.
+//
+// Browsers refuse the same combination for ordinary requests: a response
+// cannot carry both Access-Control-Allow-Origin: * and
+// Access-Control-Allow-Credentials: true. So the frontend of a deployment that
+// reached here was going to fail anyway, with a console message rather than a
+// startup failure — while its WebSocket channels, which no CORS covers, would
+// have been open to every site.
 func checkTrustedOrigins(session *appconfig.AuthSession, cors *appconfig.CORS) error {
-	if strings.TrimSpace(cors.AllowOrigin()) != wildcardAllowOrigin {
+	allowOrigin := cors.AllowOrigin()
+	if !middleware.ParseOrigins(allowOrigin).Wildcard() {
 		return nil
 	}
 
-	return fmt.Errorf("cookie authentication is on (%s=%s) and %s is %q, which cannot be combined: "+
+	return fmt.Errorf("cookie authentication is on (%s=%s) and %s=%q includes the wildcard %q, which cannot be combined: "+
 		"a wildcard says every site is this application's frontend, and the browser attaches the "+
 		"session cookie to their requests too. "+
 		"Serving the frontend from this same origin needs no CORS at all — leave %s unset. "+
-		"Serving it from another origin needs that origin written out "+
+		"Serving it from another origin needs that origin written out, without the wildcard "+
 		"(%s=https://app.example.com, comma-separated for several) together with %s=true, "+
 		"which a browser refuses to combine with %q in any case",
-		sessionStoreKey, session.Store, corsAllowOriginKey, wildcardAllowOrigin,
+		sessionStoreKey, session.Store, corsAllowOriginKey, allowOrigin, wildcardAllowOrigin,
 		corsAllowOriginKey,
 		corsAllowOriginKey, corsAllowCredsKey, wildcardAllowOrigin)
 }

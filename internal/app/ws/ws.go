@@ -1,6 +1,7 @@
 package ws
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/ensoria/config/pkg/appconfig"
@@ -21,6 +22,10 @@ import (
 // They belong to the application rather than to one channel.
 const defaultModule = "default"
 
+// corsAllowOriginKey is the setting the trusted origins are read from. The
+// errors about them name it, since it is where they are fixed.
+const corsAllowOriginKey = "CORS_ALLOW_ORIGIN"
+
 // CreateWSRouter collects the WebSocket modules and puts three checks in front
 // of every upgrade: where the handshake came from, who is making it, and
 // whether the channel admits them (the channel's wskit.SecuritySpec — nil
@@ -37,7 +42,10 @@ const defaultModule = "default"
 //
 // It refuses to build a router for channels whose declarations cannot be
 // served as written (see checkChannelSecurity), so the mistake stops the
-// process at startup rather than refusing every handshake.
+// process at startup rather than refusing every handshake. It refuses, too,
+// channels that set on their Upgrader what the application sets for every
+// channel (see checkUpgraderSettings), rather than overwriting what they
+// wrote.
 //
 // A connection is then kept from outliving the credential it was opened with
 // (wskit.CallerWatch): a token's connection ends at its exp, and a session's or
@@ -67,6 +75,9 @@ func CreateWSRouter(
 	settings *appconfig.AuthWebSocket,
 ) (*wsrouter.Router, error) {
 	if err := checkChannelSecurity(modules, verifier); err != nil {
+		return nil, err
+	}
+	if err := checkUpgraderSettings(modules); err != nil {
 		return nil, err
 	}
 
@@ -189,12 +200,45 @@ func UpgradeGuardNames() []string {
 // everything that needs it — the CORS middleware, the cross-origin check, and
 // the upgrade guard above. They disagree about who the frontend is only if they
 // are allowed to work it out separately.
+//
+// The reading is refused when it names an origin no browser sends (see
+// parseTrustedOrigins), so that all of them start from origins that can match.
 func NewTrustedOrigins() (*middleware.Origins, error) {
 	params, err := registry.ModuleParams(defaultModule)
 	if err != nil {
 		return nil, fmt.Errorf("ws: reading the %s configuration: %w", defaultModule, err)
 	}
-	return middleware.ParseOrigins(params.CORS.AllowOrigin()), nil
+	return parseTrustedOrigins(params.CORS.AllowOrigin())
+}
+
+// parseTrustedOrigins reads CORS_ALLOW_ORIGIN, and refuses every origin it
+// names that is not written exactly the way a browser sends it in the Origin
+// header (wsorigin.ValidateEntry): "https://App.Example.com", say, or
+// "https://app.example.com/".
+//
+// ⚠ Such a value is not an error anywhere else. CORS, the cross-origin check
+// and the WebSocket upgrade all compare the Origin header with it exactly, so
+// it simply never matches, and the frontend it was meant for is refused by
+// all three with nothing said at startup. Refusing it here, where the setting
+// is read once, stops it for all three, and names the setting to fix.
+//
+// The wildcard is not checked: it is read as "every site" rather than listed.
+func parseTrustedOrigins(allowOrigin string) (*middleware.Origins, error) {
+	origins := middleware.ParseOrigins(allowOrigin)
+
+	var invalid []error
+	for _, origin := range origins.Named() {
+		if err := wsorigin.ValidateEntry(origin); err != nil {
+			invalid = append(invalid, err)
+		}
+	}
+	if len(invalid) > 0 {
+		return nil, fmt.Errorf("%s names origins no browser sends, so CORS, the cross-origin check and "+
+			"the WebSocket upgrade would never match them: write each one exactly as a browser sends it "+
+			"in the Origin header, comma-separated:\n%w",
+			corsAllowOriginKey, errors.Join(invalid...))
+	}
+	return origins, nil
 }
 
 // NewWebSocketSettings reads how live WebSocket connections are kept from

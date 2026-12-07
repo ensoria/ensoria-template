@@ -1,6 +1,8 @@
 package http
 
 import (
+	"fmt"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -114,11 +116,39 @@ var _ = Describe("checkSessionConfiguration", func() {
 			Expect(err.Error()).To(ContainSubstring("CORS_ALLOW_CREDENTIALS"))
 		})
 
+		// ⚠ CORS and the WebSocket upgrade read a wildcard written among other
+		// origins as the wildcard, so the check has to as well: a check that
+		// compared the whole value with "*" let exactly this through.
+		DescribeTable("refuses cookie authentication with the wildcard written beside an origin",
+			func(allowOrigin string) {
+				params := sessionParams()
+				params.CORS = &appconfig.CORS{AllowOriginVal: allowOrigin}
+
+				err := checkSessionConfiguration(production, params, sessionModules())
+
+				Expect(err).To(HaveOccurred())
+				// The value is quoted as written, so the reader can find the
+				// wildcard in it.
+				Expect(err.Error()).To(ContainSubstring(fmt.Sprintf("CORS_ALLOW_ORIGIN=%q", allowOrigin)))
+			},
+			Entry("after it", "https://app.example.com, *"),
+			Entry("before it", "*, https://app.example.com"),
+		)
+
 		// Without sessions the wildcard is an ordinary open API, which is a
 		// thing an application is allowed to be.
 		It("leaves it alone when browsers are not authenticated with a cookie", func() {
 			params := noSessionParams()
 			params.CORS = &appconfig.CORS{AllowOriginVal: "*"}
+
+			Expect(checkSessionConfiguration(production, params, moduleWith(nil))).To(Succeed())
+		})
+
+		// Anyone may read, and only the named origins may change state: the
+		// cross-origin check trusts the origins written out and nothing else.
+		It("leaves the wildcard beside an origin alone when browsers are not authenticated with a cookie", func() {
+			params := noSessionParams()
+			params.CORS = &appconfig.CORS{AllowOriginVal: "https://app.example.com, *"}
 
 			Expect(checkSessionConfiguration(production, params, moduleWith(nil))).To(Succeed())
 		})

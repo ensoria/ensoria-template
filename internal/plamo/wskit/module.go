@@ -88,6 +88,12 @@ type Channel struct {
 	//
 	// OnMessage middlewares are unaffected: they wrap the dispatcher, so they
 	// still see every incoming frame and can be added here as usual.
+	//
+	// The Upgrader's Origin and FailureResponse are not set here either. The
+	// application sets both for every channel — which sites may open a
+	// connection, and how a refused handshake is answered — and refuses at
+	// startup a channel that sets them itself, rather than discard what it
+	// wrote. The Upgrader's other fields are the channel's to set.
 	Configure func(*wsconfig.Module)
 }
 
@@ -156,6 +162,9 @@ func NewModule(channel *Channel) *Module {
 // Channel.Security: nil requires a verified caller, Public opens the channel.
 // A raw channel is an entry point like any other, and "raw" must not come to
 // mean "open".
+//
+// Leave the module's Upgrader.Origin and Upgrader.FailureResponse unset, as in
+// Channel.Configure: the application sets them for every channel.
 func Raw(m *wsconfig.Module, security *SecuritySpec) *Module {
 	return &Module{
 		runtime:  m,

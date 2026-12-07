@@ -15,6 +15,7 @@ import (
 	"github.com/ensoria/ensoria-template/internal/plamo/wskit"
 	"github.com/ensoria/rest/pkg/rest"
 	"github.com/ensoria/websocket/pkg/wsconfig"
+	"github.com/ensoria/websocket/pkg/wsorigin"
 	"github.com/ensoria/websocket/pkg/wsrouter"
 )
 
@@ -315,5 +316,63 @@ var _ = Describe("UpgradeGuardNames", func() {
 		names[0] = "edited"
 
 		Expect(wsApp.UpgradeGuardNames()[0]).To(Equal(wsApp.GuardUpgradeOrigin))
+	})
+})
+
+var _ = Describe("NewTrustedOrigins", func() {
+	DescribeTable("reads every way a deployment writes CORS_ALLOW_ORIGIN",
+		func(allowOrigin string, named []string, wildcard bool) {
+			origins, err := wsApp.ParseTrustedOrigins(allowOrigin)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(origins.Named()).To(Equal(named))
+			Expect(origins.Wildcard()).To(Equal(wildcard))
+		},
+		Entry("nothing, for the same-origin deployment", "", nil, false),
+		Entry("origins written out", "https://app.example.test, http://localhost:3000",
+			[]string{"https://app.example.test", "http://localhost:3000"}, false),
+		Entry("a port that is not the scheme's default", "https://app.example.test:8443",
+			[]string{"https://app.example.test:8443"}, false),
+		// Browser extensions and embedded webviews have origins of their own.
+		Entry("a scheme other than http and https", "chrome-extension://abcdefghijklmnop",
+			[]string{"chrome-extension://abcdefghijklmnop"}, false),
+		Entry("the wildcard", "*", nil, true),
+		Entry("the wildcard beside an origin", "https://app.example.test, *",
+			[]string{"https://app.example.test"}, true),
+	)
+
+	// ⚠ None of these is refused anywhere else: CORS, the cross-origin check
+	// and the WebSocket upgrade compare the Origin header with it exactly, so
+	// it never matches and the frontend is refused with nothing said.
+	DescribeTable("refuses an origin no browser sends, naming the setting",
+		func(origin string, suggestion string) {
+			origins, err := wsApp.ParseTrustedOrigins("https://ok.example.test, " + origin)
+
+			Expect(origins).To(BeNil())
+			Expect(err).To(MatchError(ContainSubstring("CORS_ALLOW_ORIGIN")))
+			var invalid *wsorigin.InvalidEntryError
+			Expect(errors.As(err, &invalid)).To(BeTrue(), "want an *wsorigin.InvalidEntryError, got %v", err)
+			Expect(invalid.Entry).To(Equal(origin))
+			Expect(invalid.Suggestion).To(Equal(suggestion))
+		},
+		Entry("an uppercase host", "https://App.Example.test", "https://app.example.test"),
+		Entry("an uppercase scheme", "HTTPS://app.example.test", "https://app.example.test"),
+		Entry("the scheme's default port", "https://app.example.test:443", "https://app.example.test"),
+		Entry("a trailing slash", "https://app.example.test/", "https://app.example.test"),
+		Entry("a path", "https://app.example.test/app", "https://app.example.test"),
+		Entry("user information", "https://user@app.example.test", "https://app.example.test"),
+		Entry("no scheme", "app.example.test", ""),
+		Entry("a host that is not ASCII", "https://bücher.example.test", ""),
+		Entry("a pattern", "https://*.example.test", ""),
+		// Sandboxed iframes and data: URLs send it, and any page can make one.
+		Entry("null", "null", ""),
+	)
+
+	It("reports every origin it refuses at once", func() {
+		_, err := wsApp.ParseTrustedOrigins("https://App.example.test, https://ok.example.test, https://other.example.test/")
+
+		Expect(err).To(MatchError(ContainSubstring(`"https://App.example.test"`)))
+		Expect(err).To(MatchError(ContainSubstring(`"https://other.example.test/"`)))
+		Expect(err).NotTo(MatchError(ContainSubstring(`"https://ok.example.test"`)))
 	})
 })
