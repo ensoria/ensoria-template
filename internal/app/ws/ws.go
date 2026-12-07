@@ -66,6 +66,11 @@ const corsAllowOriginKey = "CORS_ALLOW_ORIGIN"
 // See middleware.UpgradeOrigin. The same policy is set on every module's
 // Upgrader, so the library refuses such a handshake at the upgrade as well,
 // whatever happens to the guards.
+//
+// A handshake the library refuses itself — one that is not a WebSocket
+// handshake at all, say — is answered in the shared error shape the guards
+// use (see handshakeFailure), so a client reads one shape whichever check
+// refused it.
 func CreateWSRouter(
 	modules []*wskit.Module,
 	verifier authkit.Verifier,
@@ -103,6 +108,7 @@ func CreateWSRouter(
 		// A copy of the one policy. The Allowed slice is shared, which is
 		// safe because nothing changes it once the router is built.
 		rm.Upgrader.Origin = *policy
+		rm.Upgrader.FailureResponse = handshakeFailure
 		watch.Install(rm, m.Security())
 		runtime = append(runtime, rm)
 	}
@@ -229,7 +235,7 @@ func parseTrustedOrigins(allowOrigin string) (*middleware.Origins, error) {
 	var invalid []error
 	for _, origin := range origins.Named() {
 		if err := wsorigin.ValidateEntry(origin); err != nil {
-			invalid = append(invalid, err)
+			invalid = append(invalid, withoutPolicyAdvice(err))
 		}
 	}
 	if len(invalid) > 0 {
@@ -239,6 +245,24 @@ func parseTrustedOrigins(allowOrigin string) (*middleware.Origins, error) {
 			corsAllowOriginKey, errors.Join(invalid...))
 	}
 	return origins, nil
+}
+
+// withoutPolicyAdvice drops from a refused origin what the library suggests
+// setting on a wsorigin.Policy instead ("use AlsoAllow to match subdomains"),
+// and keeps why it was refused and how to write it.
+//
+// ⚠ The advice does not hold here. A deployment names its origins in
+// CORS_ALLOW_ORIGIN and has no Policy of its own to set: a channel that sets
+// one is refused at startup (see checkUpgraderSettings), and a Policy would
+// reach the WebSocket upgrade only, never CORS or the cross-origin check.
+func withoutPolicyAdvice(err error) error {
+	var invalid *wsorigin.InvalidEntryError
+	if !errors.As(err, &invalid) {
+		return err
+	}
+	refused := *invalid
+	refused.Alternative = ""
+	return &refused
 }
 
 // NewWebSocketSettings reads how live WebSocket connections are kept from

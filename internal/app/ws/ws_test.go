@@ -12,6 +12,7 @@ import (
 	wsApp "github.com/ensoria/ensoria-template/internal/app/ws"
 	"github.com/ensoria/ensoria-template/internal/middleware"
 	"github.com/ensoria/ensoria-template/internal/plamo/authkit"
+	"github.com/ensoria/ensoria-template/internal/plamo/restkit"
 	"github.com/ensoria/ensoria-template/internal/plamo/wskit"
 	"github.com/ensoria/rest/pkg/rest"
 	"github.com/ensoria/websocket/pkg/wsconfig"
@@ -185,6 +186,25 @@ var _ = Describe("CreateWSRouter", func() {
 		Entry("both when the wildcard is written beside an origin", "https://app.example.test, *",
 			[]string{"https://app.example.test"}, true),
 	)
+
+	// What each cause is answered with is fixed beside handshakeFailure; this
+	// fixes that no channel, raw ones included, is left with the library's
+	// default shape.
+	It("gives every module's Upgrader the answer in the shared error shape", func() {
+		modules := []*wskit.Module{
+			wskit.NewModule(&wskit.Channel{Path: "/ws/one"}),
+			wskit.Raw(wsconfig.NewDefaultModule("/ws/two"), nil),
+		}
+
+		mustRouter(wsApp.CreateWSRouter(modules, allowingVerifier{}, sameOriginOnly, nil, nil, nil))
+
+		for _, module := range modules {
+			failure := module.RuntimeModule().Upgrader.FailureResponse
+			Expect(failure).NotTo(BeNil(), "module %s", module.RuntimeModule().Path)
+			Expect(failure(upgradeRequest(), http.StatusMethodNotAllowed, errors.New("method"))).
+				To(Equal(restkit.InvalidHandshakeResponse(http.StatusMethodNotAllowed)), "module %s", module.RuntimeModule().Path)
+		}
+	})
 })
 
 // verifierFor reports the credential kinds a verifier can check, and treats
@@ -354,6 +374,12 @@ var _ = Describe("NewTrustedOrigins", func() {
 			Expect(errors.As(err, &invalid)).To(BeTrue(), "want an *wsorigin.InvalidEntryError, got %v", err)
 			Expect(invalid.Entry).To(Equal(origin))
 			Expect(invalid.Suggestion).To(Equal(suggestion))
+			Expect(err).To(MatchError(ContainSubstring(invalid.Reason)))
+			// Advice to set a field of wsorigin.Policy would send the reader
+			// somewhere a deployment cannot go: its origins are this setting.
+			Expect(invalid.Alternative).To(BeEmpty())
+			Expect(err).NotTo(MatchError(ContainSubstring("AlsoAllow")))
+			Expect(err).NotTo(MatchError(ContainSubstring("AllowAny")))
 		},
 		Entry("an uppercase host", "https://App.Example.test", "https://app.example.test"),
 		Entry("an uppercase scheme", "HTTPS://app.example.test", "https://app.example.test"),

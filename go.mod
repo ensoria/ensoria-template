@@ -18,7 +18,7 @@ require (
 	github.com/ensoria/rest v0.0.23
 	github.com/ensoria/testutil v0.0.4
 	github.com/ensoria/validator v0.0.10
-	github.com/ensoria/websocket v0.0.8
+	github.com/ensoria/websocket v0.0.9
 	github.com/go-sql-driver/mysql v1.9.3
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/google/uuid v1.6.0

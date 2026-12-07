@@ -8,6 +8,7 @@ import (
 	"github.com/ensoria/ensoria-template/internal/plamo/apidoc"
 	"github.com/ensoria/ensoria-template/internal/plamo/initiator"
 	"github.com/ensoria/ensoria-template/internal/plamo/msgdoc"
+	"github.com/ensoria/ensoria-template/internal/plamo/restkit"
 	"github.com/ensoria/ensoria-template/internal/plamo/wskit"
 	"github.com/ensoria/validator/pkg/rule"
 )
@@ -90,11 +91,7 @@ func websocketConvention(recheckInterval time.Duration) *msgdoc.WebSocketConvent
 	}
 
 	return &msgdoc.WebSocketConvention{
-		Authentication: "A connection is authenticated once, at the handshake, with the credentials HTTP accepts: " +
-			"a browser sends its session cookie, a machine sends a bearer token in Authorization or an API key in its header. " +
-			"A handshake is refused before the upgrade, as an ordinary HTTP response in the shared error shape: " +
-			"401 when the channel needs a caller and none was verified, 403 when the caller is known but does not meet the channel's conditions. " +
-			"Which credentials each channel accepts is stated on its operations.",
+		Authentication: handshakeConvention,
 		Error: &msgdoc.ErrorMessageConvention{
 			MessageType: wskit.ErrorMessageName,
 			Payload:     apidoc.CommonErrorSchema(reflect.TypeFor[wskit.ErrorPayload]()),
@@ -103,3 +100,32 @@ func websocketConvention(recheckInterval time.Duration) *msgdoc.WebSocketConvent
 		Recheck: recheck,
 	}
 }
+
+// handshakeConvention says how a handshake is judged, and every way it can be
+// refused.
+//
+// ⚠ It has to stand on its own: it is published in the AsyncAPI document,
+// whose reader need not have the HTTP one. So the trusted origins are named by
+// what a client can observe — the CORS responses of this same API — rather
+// than by a section of another document.
+//
+// The origin check is spelled out because a browser developer does not expect
+// it: the same-origin policy does not apply to WebSocket connections, so
+// nothing on the browser's side refuses a handshake from another site.
+const handshakeConvention = "A connection is authenticated once, at the handshake, with the credentials HTTP accepts: " +
+	"a browser sends its session cookie, a machine sends a bearer token in Authorization or an API key in its header. " +
+	"A handshake a browser starts is accepted only from this API's own origin or from an origin this deployment trusts, " +
+	"which are the origins this API's CORS responses allow in Access-Control-Allow-Origin. " +
+	"A handshake from any other origin is refused before its credentials are looked at, " +
+	"because a browser attaches the session cookie to a handshake whichever page started it. " +
+	"A client that is not a browser sends no Origin header and is not checked on it. " +
+	"A refused handshake is answered before the upgrade, as an ordinary HTTP response in the shared error shape: " +
+	"403 " + restkit.CrossOriginCode + " for an origin that is not trusted; " +
+	"401 " + restkit.UnauthenticatedCode + " when the channel needs a caller and none was verified; " +
+	"403 " + restkit.ForbiddenCode + " when the caller is known but does not meet the channel's conditions; " +
+	"503 " + restkit.UnavailableCode + " when the credential could not be checked or the server is shutting down, " +
+	"which is worth retrying later; " +
+	"400 or 405 " + restkit.InvalidHandshakeCode + " for a request that is not a WebSocket handshake " +
+	"(405 for a method other than GET); " +
+	"500 " + restkit.InternalErrorCode + " for a failure on this side. " +
+	"Which credentials each channel accepts is stated on its operations."

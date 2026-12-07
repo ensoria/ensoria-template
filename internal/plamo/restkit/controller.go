@@ -20,9 +20,12 @@ const (
 	parseErrorCode = "not_parsable"
 	// internalErrorMessage はハンドラが型不明のエラーを返したときの公開メッセージ。
 	internalErrorMessage = "internal server error"
-	// internalErrorCode は上記に対応する機械判定用コード。
-	internalErrorCode = "internal_error"
 )
+
+// InternalErrorCode is the machine-readable code for a failure that is this
+// application's own: an error a handler did not classify, a contract an
+// endpoint broke, or a WebSocket handshake this side could not complete.
+const InternalErrorCode = "internal_error"
 
 // HTTPError はハンドラが返すエラーのうち、ステータス/コードを自ら決められるもの。
 // これを実装したエラーは、そのステータス・コードでクライアントに返される。
@@ -220,17 +223,20 @@ func errorResponse(err error) *rest.Response {
 			Body: &ErrorEnvelope{Error: ErrorDetail{Code: he.Code(), Message: he.Error()}},
 		}
 	}
-	return internalErrorResponse()
+	return InternalErrorResponse()
 }
 
-// internalErrorResponse is the answer given when the failure is this
-// application's own: an error the handler did not classify, or a contract the
-// endpoint broke. The caller is told nothing beyond that, deliberately — what
-// went wrong inside is not theirs to see, and the record written alongside is
-// where it is said.
-func internalErrorResponse() *rest.Response {
+// InternalErrorResponse is the answer given when the failure is this
+// application's own: an error the handler did not classify, a contract the
+// endpoint broke, or a WebSocket handshake this side could not complete. The
+// caller is told nothing beyond that, deliberately — what went wrong inside is
+// not theirs to see, and the record written alongside is where it is said.
+//
+// It is exported so that every 500 this application answers reads the same,
+// whichever part of it gave up.
+func InternalErrorResponse() *rest.Response {
 	return &rest.Response{
 		Code: http.StatusInternalServerError,
-		Body: &ErrorEnvelope{Error: ErrorDetail{Code: internalErrorCode, Message: internalErrorMessage}},
+		Body: &ErrorEnvelope{Error: ErrorDetail{Code: InternalErrorCode, Message: internalErrorMessage}},
 	}
 }

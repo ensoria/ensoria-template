@@ -1083,9 +1083,12 @@ A cookie is attached by the browser to **every** request to this origin, whoever
 caused it — including a form on another site. That is the one weakness cookies
 have and bearer tokens do not, and it is why two settings stop being optional:
 
-- **`CORS_ALLOW_ORIGIN` may not be `*`.** A wildcard says every site is this
-  application's frontend. The application refuses to start with that combination,
-  and browsers refuse `*` together with credentials in any case. A frontend served
+- **`CORS_ALLOW_ORIGIN` may not include `*`**, alone or beside other origins
+  (`https://app.example.com, *` claims every site just as `*` does). A wildcard
+  says every site is this application's frontend, and the WebSocket upgrade
+  would then accept a handshake from any of them with the cookie attached. The
+  application refuses to start with that combination, and browsers refuse `*`
+  together with credentials for ordinary requests in any case. A frontend served
   from this same origin needs no CORS at all — leave the key unset.
 - **`CORS_ALLOW_CREDENTIALS=true`** when the frontend is on another origin, or the
   browser drops the cookie and every request arrives anonymous.
@@ -1110,7 +1113,9 @@ do, and they must not answer differently:
 | [`middleware.CSRF`](internal/middleware/csrf.go) | refusing state-changing requests from elsewhere |
 | the WebSocket upgrade | an upgrade is a `GET`, which the cross-origin check always allows |
 
-**Only one of them refuses anything, and it is not CORS.** CORS is enforced by
+**For ordinary requests only one of them refuses anything, and it is not
+CORS.** (The WebSocket upgrade refuses too; see
+[Which sites may open a connection](#which-sites-may-open-a-connection).) CORS is enforced by
 the *browser*: the headers are an instruction, and a caller that is not a browser
 ignores them — including a script that simply omits `Origin`. So a server-side
 CORS refusal would stop honest cross-origin frontends while stopping nothing that
@@ -1125,7 +1130,7 @@ The settings:
 
 | | |
 |---|---|
-| `CORS_ALLOW_ORIGIN` | Comma-separated. **Unset is the same-origin deployment** — nothing cross-origin is meant to work, and the middleware leaves every response untouched |
+| `CORS_ALLOW_ORIGIN` | Comma-separated. **Unset is the same-origin deployment** — nothing cross-origin is meant to work, and the middleware leaves every response untouched. Each origin is written exactly as a browser sends it in `Origin`; see below |
 | `CORS_ALLOW_CREDENTIALS` | Required for cookies (or `Authorization`) to cross origins. Never sent alongside `*`, which browsers refuse |
 | `CORS_ALLOW_METHODS`, `CORS_ALLOW_HEADERS`, `CORS_MAX_AGE` | Preflight only — they answer "what *would* be permitted" |
 | `CORS_EXPOSE_HEADERS` | Which response headers the page may read |
@@ -1142,6 +1147,18 @@ catch — both are pinned by specs in
   list.** With two origins allowed, each request is answered with the one that
   matched, and `Vary: Origin` is sent so a cache cannot replay one origin's
   answer to another.
+
+**Write each origin exactly as a browser sends it** in the `Origin` header:
+`scheme://host`, lowercase, with a port only when it is not the scheme's
+default, and nothing after the host — `https://app.example.com`. CORS, the
+cross-origin check and the WebSocket upgrade all compare the header with it
+exactly, so `https://App.example.com`, `https://app.example.com:443` or
+`https://app.example.com/` would never match, and the frontend would be refused
+by all three with nothing said. The application refuses to start instead,
+naming each such value and how to write it. `null` and patterns such as
+`https://*.example.com` are refused the same way: `null` is sent by sandboxed
+iframes and `data:` URLs, which any page can create, and the comparison is
+exact, so a pattern matches nothing.
 
 > **CORS is not access control.** It decides what a *page in a browser* may read,
 > and nothing else — every non-browser caller ignores it. What may be called, and
@@ -1502,6 +1519,65 @@ Whether a caller may join *this* room — `/ws/rooms/{id}` — is not something 
 declaration can know. Decide it where the room is known: in a pre-upgrade
 middleware added in `Configure`, which answers with an HTTP status before any
 connection exists, or in `OnOpen`.
+
+### Which sites may open a connection
+
+The same-origin policy does not apply to WebSocket connections. A page on any
+site can open one to this server, the browser attaches the session cookie to the
+handshake, and that page can then read everything the connection carries. So
+every handshake is checked for where it came from, before its credential is
+looked at:
+
+| The handshake's `Origin` | Answer |
+|---|---|
+| None | accepted: the caller is not a browser, so no cookie was attached on anyone's behalf |
+| This same host | accepted, which is what makes a same-origin deployment work with no configuration |
+| An origin `CORS_ALLOW_ORIGIN` names, or any origin when it includes `*` | accepted |
+| Anything else, an empty `Origin` included | **403** `cross_origin_denied` |
+
+⚠ "This same host" is compared on the host alone, because the request carries no
+scheme to compare: a page on `http://example.com` reads as the same origin as
+`https://example.com`. HSTS is what closes that, by making the plain-HTTP page
+impossible to serve.
+
+The rule is applied twice. The `upgrade-origin` guard applies it first, and
+records the refusal as `upgrade_origin_denied_log`. The WebSocket library
+applies it again at the upgrade, so a channel stays closed to other sites even
+if the guard is lost. Both are given the origins `CORS_ALLOW_ORIGIN` names — the
+same ones CORS and the cross-origin check use — so the three cannot disagree
+about which site is your frontend.
+
+That is why a channel cannot set an origin rule of its own. A channel that sets
+`Upgrader.Origin`, or `Upgrader.FailureResponse` (how a refused handshake is
+answered), in `Configure` or on the module it gives `wskit.Raw` stops the
+application from starting. The rest of the `Upgrader` is the channel's to set.
+To admit *fewer* origins on one channel than the application does, refuse the
+others in a pre-upgrade middleware of the channel.
+
+### Every way a handshake is refused
+
+A refused handshake is an ordinary HTTP response in the shared error shape,
+whichever check refused it — the guards in front of the channel, or the
+WebSocket library itself:
+
+```json
+{"error":{"code":"invalid_handshake","message":"this endpoint accepts only a WebSocket handshake"}}
+```
+
+| Situation | Answer |
+|---|---|
+| An origin this deployment does not trust | **403** `cross_origin_denied` |
+| No verified caller, on a channel that is not public | **401** `unauthenticated` |
+| A credential of a kind not in `Schemes`, or a scope in `Scopes` missing | **403** `forbidden` |
+| The store behind the credential could not be reached | **503** `unavailable` |
+| The server is shutting down | **503** `unavailable` |
+| Not a WebSocket handshake: the `Upgrade`, `Connection`, `Sec-WebSocket-Key` or `Sec-WebSocket-Version` header missing or wrong | **400** `invalid_handshake` |
+| A handshake sent with a method other than `GET` | **405** `invalid_handshake` |
+| A failure on this side | **500** `internal_error` |
+
+A 503 is worth retrying later; nothing about the caller's credential was
+decided. The generated AsyncAPI document says the same in its WebSocket
+conventions.
 
 ### Conditions on one message
 
@@ -2065,7 +2141,7 @@ rest, so the document uses both its own fields and extensions:
 | A WebSocket operation's `x-security` | what `security` cannot say: `public: true`, the `scopes` required, and accepted kinds AsyncAPI has no type for (`unsupported_schemes`) |
 | A received WebSocket message's `x-security` | what it asks of its sender beyond the channel: `requires_caller`, `scopes` |
 | Every broker message's `headers` | the [Initiator headers](#the-wire-convention), with the claims `ce_authclaims` may hold |
-| `x-conventions` | what holds everywhere: the scope implications, what the Initiator headers are and are not, how a WebSocket connection is authenticated, the error message and every code it carries, and the recheck interval with the close codes |
+| `x-conventions` | what holds everywhere: the scope implications, what the Initiator headers are and are not, how a WebSocket connection is authenticated, which origins a handshake is accepted from and every way one is refused, the error message and every code it carries, and the recheck interval with the close codes |
 
 encli's own tests validate what it generates against the official AsyncAPI 3.0
 schema: the extensions add to the document without making it one an AsyncAPI

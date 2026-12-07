@@ -21,9 +21,10 @@ const whereChannelsConfigure = "the channel (its Channel.Configure, or the modul
 //     overruled by the origin guard in front of it, and one that could widen
 //     the list for itself would also slip past the startup check that keeps a
 //     wildcard away from cookie authentication.
-//   - FailureResponse, how a refused handshake is answered. The guards in
-//     front of every channel already answer their refusals the same way
-//     everywhere, and the library's own refusals have to match them.
+//   - FailureResponse, how a handshake the library refuses is answered. Every
+//     channel answers in the shared error shape (see handshakeFailure), as
+//     the guards in front of it do, so that a client reads one shape
+//     whichever check refused it.
 //
 // ⚠ Overwriting the channel's setting instead would leave its author with a
 // line that does nothing and no word of why. A channel that needs fewer
@@ -54,8 +55,8 @@ func checkUpgraderSettings(modules []*wskit.Module) error {
 			quoteList(origin), corsAllowOriginKey, whereChannelsConfigure, corsAllowOriginKey))
 	}
 	if len(failure) > 0 {
-		errs = append(errs, fmt.Errorf("WebSocket channels %s set Upgrader.FailureResponse, which belongs to "+
-			"the application so that a refused handshake is answered the same way on every channel, "+
+		errs = append(errs, fmt.Errorf("WebSocket channels %s set Upgrader.FailureResponse, which the "+
+			"application sets for every channel so that a refused handshake is answered in the shared error shape, "+
 			"whichever check refused it: remove it from %s",
 			quoteList(failure), whereChannelsConfigure))
 	}

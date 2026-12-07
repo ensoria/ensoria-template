@@ -2,6 +2,7 @@ package ws_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -17,11 +18,14 @@ import (
 	wsApp "github.com/ensoria/ensoria-template/internal/app/ws"
 	"github.com/ensoria/ensoria-template/internal/middleware"
 	"github.com/ensoria/ensoria-template/internal/plamo/authkit"
+	"github.com/ensoria/ensoria-template/internal/plamo/restkit"
 	"github.com/ensoria/ensoria-template/internal/plamo/sessionkit"
 	"github.com/ensoria/ensoria-template/internal/plamo/wskit"
 	"github.com/ensoria/rest/pkg/rest"
 	"github.com/ensoria/websocket/pkg/wsconfig"
+	"github.com/ensoria/websocket/pkg/wsconn"
 	"github.com/ensoria/websocket/pkg/wsevent"
+	"github.com/ensoria/websocket/pkg/wsrouter"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/gorilla/websocket"
 )
@@ -148,6 +152,29 @@ func serveWithoutOriginGuard(origins *middleware.Origins) (*httptest.Server, <-c
 	return server, reached
 }
 
+// servePublic serves one public channel as CreateWSRouter builds it, with
+// adjust applied to the channel's module first. The router is returned so that
+// a spec can shut it down.
+func servePublic(adjust func(*wsconfig.Module)) (*httptest.Server, *wsrouter.Router) {
+	GinkgoHelper()
+
+	channel := &wskit.Channel{Path: e2eWSPath, Security: &wskit.SecuritySpec{Public: true}, Configure: adjust}
+	router := mustRouter(wsApp.CreateWSRouter([]*wskit.Module{wskit.NewModule(channel)}, allowingVerifier{}, sameOriginOnly, nil, nil, nil))
+	mux := http.NewServeMux()
+	Expect(router.Register(mux)).To(Succeed())
+	server := httptest.NewServer(mux)
+	DeferCleanup(server.Close)
+	return server, router
+}
+
+// errorCodeOf reads the code of a refusal written in the shared error shape.
+func errorCodeOf(res *http.Response) string {
+	GinkgoHelper()
+	var envelope restkit.ErrorEnvelope
+	Expect(json.NewDecoder(res.Body).Decode(&envelope)).To(Succeed())
+	return envelope.Error.Code
+}
+
 // signIn creates a session and returns the cookie header a browser would send.
 func signIn(store sessionkit.Store) http.Header {
 	GinkgoHelper()
@@ -252,6 +279,8 @@ var _ = Describe("a WebSocket upgrade", func() {
 				Expect(err).To(HaveOccurred())
 				Expect(res.StatusCode).To(Equal(http.StatusForbidden))
 				Expect(reached).To(Receive(), "the handshake was refused before it got past the guards")
+				// In the shape the guard would have answered with.
+				Expect(errorCodeOf(res)).To(Equal(restkit.CrossOriginCode))
 			})
 
 			It("still serves the origin the configuration names", func() {
@@ -541,5 +570,66 @@ var _ = Describe("a live WebSocket connection", func() {
 		var timeout interface{ Timeout() bool }
 		Expect(errors.As(err, &timeout) && timeout.Timeout()).To(BeTrue(),
 			"the connection should still be open, but reading ended with: %v", err)
+	})
+})
+
+// ⚠ The refusals the library makes itself, after every guard let the handshake
+// through. A client is to read one error shape whichever check refused it, so
+// these have to answer the way the guards do.
+var _ = Describe("a request the WebSocket library refuses", func() {
+	url := func(server *httptest.Server) string { return server.URL + e2eWSPath }
+
+	It("answers one that is not a WebSocket handshake with 400 invalid_handshake", func() {
+		server, _ := servePublic(nil)
+
+		res, err := http.Get(url(server))
+		Expect(err).NotTo(HaveOccurred())
+		defer func() { _ = res.Body.Close() }()
+
+		Expect(res.StatusCode).To(Equal(http.StatusBadRequest))
+		Expect(errorCodeOf(res)).To(Equal(restkit.InvalidHandshakeCode))
+	})
+
+	// A handshake in every other respect: a request missing the Upgrade and
+	// Connection headers is answered 400 before its method is looked at.
+	It("answers a handshake sent with a method other than GET with 405 invalid_handshake", func() {
+		server, _ := servePublic(nil)
+		req, err := http.NewRequest(http.MethodPost, url(server), strings.NewReader("{}"))
+		Expect(err).NotTo(HaveOccurred())
+		req.Header.Set("Connection", "Upgrade")
+		req.Header.Set("Upgrade", "websocket")
+
+		res, err := http.DefaultClient.Do(req)
+		Expect(err).NotTo(HaveOccurred())
+		defer func() { _ = res.Body.Close() }()
+
+		Expect(res.StatusCode).To(Equal(http.StatusMethodNotAllowed))
+		Expect(errorCodeOf(res)).To(Equal(restkit.InvalidHandshakeCode))
+	})
+
+	It("answers a handshake it cannot complete with 500 internal_error", func() {
+		server, _ := servePublic(func(m *wsconfig.Module) {
+			// A header the library writes itself, which a channel may not set.
+			m.Upgrader.ResponseHeader = func(*rest.Request) http.Header {
+				return http.Header{"Sec-Websocket-Accept": {"forged"}}
+			}
+		})
+
+		_, res, err := dial(server, http.Header{})
+
+		Expect(err).To(HaveOccurred())
+		Expect(res.StatusCode).To(Equal(http.StatusInternalServerError))
+		Expect(errorCodeOf(res)).To(Equal(restkit.InternalErrorCode))
+	})
+
+	It("answers a handshake during shutdown with 503 unavailable", func() {
+		server, router := servePublic(nil)
+		router.Shutdown(wsconn.CloseGoingAway, "server shutting down")
+
+		_, res, err := dial(server, http.Header{})
+
+		Expect(err).To(HaveOccurred())
+		Expect(res.StatusCode).To(Equal(http.StatusServiceUnavailable))
+		Expect(errorCodeOf(res)).To(Equal(restkit.UnavailableCode))
 	})
 })

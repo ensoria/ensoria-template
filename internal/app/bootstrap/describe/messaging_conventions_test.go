@@ -11,6 +11,7 @@ import (
 	"github.com/ensoria/ensoria-template/internal/plamo/apidoc"
 	"github.com/ensoria/ensoria-template/internal/plamo/initiator"
 	"github.com/ensoria/ensoria-template/internal/plamo/msgdoc"
+	"github.com/ensoria/ensoria-template/internal/plamo/restkit"
 	"github.com/ensoria/ensoria-template/internal/plamo/wskit"
 )
 
@@ -80,6 +81,24 @@ var _ = Describe("websocketConvention", func() {
 	It("explains how a connection is authenticated", func() {
 		Expect(convention.Authentication).NotTo(BeEmpty())
 	})
+
+	// The same-origin policy does not apply to WebSocket connections, so a
+	// browser developer does not expect the handshake to be checked at all.
+	It("says which origins a browser may start a handshake from, in terms a client can observe", func() {
+		Expect(convention.Authentication).To(ContainSubstring("Access-Control-Allow-Origin"))
+	})
+
+	DescribeTable("names every way a handshake is refused",
+		func(refusal string) {
+			Expect(convention.Authentication).To(ContainSubstring(refusal))
+		},
+		Entry("the origin", "403 "+restkit.CrossOriginCode),
+		Entry("no caller", "401 "+restkit.UnauthenticatedCode),
+		Entry("the channel's conditions", "403 "+restkit.ForbiddenCode),
+		Entry("nothing to check the credential with, or shutting down", "503 "+restkit.UnavailableCode),
+		Entry("not a handshake", "400 or 405 "+restkit.InvalidHandshakeCode),
+		Entry("a failure on this side", "500 "+restkit.InternalErrorCode),
+	)
 
 	It("describes the error message with every code it can carry", func() {
 		Expect(convention.Error.MessageType).To(Equal(wskit.ErrorMessageName))

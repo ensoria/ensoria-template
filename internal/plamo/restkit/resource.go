@@ -341,7 +341,7 @@ func (s *authorizationState) verify(r *rest.Request) *rest.Response {
 		// Authorize already said what went wrong, and the handler answered with
 		// a success regardless. The record is not written twice; the answer is
 		// still refused.
-		return internalErrorResponse()
+		return InternalErrorResponse()
 	case s.check != nil && !s.done:
 		return reportDriftResponse(&MissingAuthorization{Method: r.Method(), Path: r.Path()})
 	default:
@@ -361,7 +361,7 @@ func reportDrift(v ContractViolation) error {
 // place of the handler's.
 func reportDriftResponse(v ContractViolation) *rest.Response {
 	_ = reportDrift(v)
-	return internalErrorResponse()
+	return InternalErrorResponse()
 }
 
 // typeName names what a handler passed, including the nil it may have passed by

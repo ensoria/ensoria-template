@@ -245,3 +245,15 @@ type simpleError string
 func (e simpleError) Error() string { return string(e) }
 
 func errorf(msg string) error { return simpleError(msg) }
+
+var _ = Describe("InternalErrorResponse", func() {
+	It("says only that the failure is this application's own", func() {
+		res := restkit.InternalErrorResponse()
+
+		Expect(res.Code).To(Equal(http.StatusInternalServerError))
+		Expect(res.Body).To(Equal(&restkit.ErrorEnvelope{Error: restkit.ErrorDetail{
+			Code:    restkit.InternalErrorCode,
+			Message: "internal server error",
+		}}))
+	})
+})

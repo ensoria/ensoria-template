@@ -8,3 +8,7 @@ var CheckChannelSecurity = checkChannelSecurity
 // NewTrustedOrigins makes, so it can be exercised without the process-wide
 // configuration.
 var ParseTrustedOrigins = parseTrustedOrigins
+
+// HandshakeFailure exposes the answer to a handshake the library refuses, so
+// each cause can be put to it directly.
+var HandshakeFailure = handshakeFailure
