@@ -1572,7 +1572,7 @@ WebSocket library itself:
 | The store behind the credential could not be reached | **503** `unavailable` |
 | The server is shutting down | **503** `unavailable` |
 | Not a WebSocket handshake: the `Upgrade`, `Connection`, `Sec-WebSocket-Key` or `Sec-WebSocket-Version` header missing or wrong | **400** `invalid_handshake` |
-| A handshake sent with a method other than `GET` | **405** `invalid_handshake` |
+| A handshake sent with a method other than `GET` | **405** `invalid_handshake`, with `Allow: GET` |
 | A failure on this side | **500** `internal_error` |
 
 A 503 is worth retrying later; nothing about the caller's credential was

@@ -592,7 +592,11 @@ var _ = Describe("a request the WebSocket library refuses", func() {
 
 	// A handshake in every other respect: a request missing the Upgrade and
 	// Connection headers is answered 400 before its method is looked at.
-	It("answers a handshake sent with a method other than GET with 405 invalid_handshake", func() {
+	//
+	// HTTP requires a 405 to name the methods the resource answers. The
+	// library adds that header itself, and it has to survive the response
+	// being given the shared error shape.
+	It("answers a handshake sent with a method other than GET with 405 invalid_handshake and Allow: GET", func() {
 		server, _ := servePublic(nil)
 		req, err := http.NewRequest(http.MethodPost, url(server), strings.NewReader("{}"))
 		Expect(err).NotTo(HaveOccurred())
@@ -604,6 +608,7 @@ var _ = Describe("a request the WebSocket library refuses", func() {
 		defer func() { _ = res.Body.Close() }()
 
 		Expect(res.StatusCode).To(Equal(http.StatusMethodNotAllowed))
+		Expect(res.Header.Values("Allow")).To(Equal([]string{http.MethodGet}))
 		Expect(errorCodeOf(res)).To(Equal(restkit.InvalidHandshakeCode))
 	})
 

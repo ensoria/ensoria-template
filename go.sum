@@ -94,6 +94,8 @@ github.com/ensoria/websocket v0.0.8 h1:L7CYIno1ZXtkBUK0uF18YWVynkxi3t7r95OXgmDnQ
 github.com/ensoria/websocket v0.0.8/go.mod h1:TyZbHXe/W8a161Q1b/9e/Bc4K6RGfAeuogzapCep/U0=
 github.com/ensoria/websocket v0.0.9 h1:GVNdgqvurqUgsZs0+mgeNMDayGV9P1ZQmNJYPeytauY=
 github.com/ensoria/websocket v0.0.9/go.mod h1:TyZbHXe/W8a161Q1b/9e/Bc4K6RGfAeuogzapCep/U0=
+github.com/ensoria/websocket v0.0.10 h1:oTXD+weT10lX0MC2um0AS7Vtrlja6/CfjR/Xq/zj9ck=
+github.com/ensoria/websocket v0.0.10/go.mod h1:TyZbHXe/W8a161Q1b/9e/Bc4K6RGfAeuogzapCep/U0=
 github.com/ensoria/worker v0.0.8 h1:jckBAMjg4B++OwPSuQG506XJousF8AUD4MqBZvPWS3I=
 github.com/ensoria/worker v0.0.8/go.mod h1:8EAzIAqnGIl2CWTZtwlYeeDW2Nzhd6B4dXvsWnAELhQ=
 github.com/gkampitakis/ciinfo v0.3.2 h1:JcuOPk8ZU7nZQjdUhctuhQofk7BGHuIy0c9Ez8BNhXs=

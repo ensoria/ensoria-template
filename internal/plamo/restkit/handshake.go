@@ -22,6 +22,10 @@ const invalidHandshakeMessage = "this endpoint accepts only a WebSocket handshak
 // it: 405 for a method other than GET, 400 for anything else wrong with the
 // request. The code is the same for both, since the client's mistake is the
 // same — it did not start a WebSocket connection.
+//
+// The response names no Allow header, which HTTP requires on a 405: the
+// WebSocket library adds "Allow: GET" to every failure it writes with 405.
+// Written any other way with 405, it needs that header added.
 func InvalidHandshakeResponse(status int) *rest.Response {
 	return &rest.Response{
 		Code: status,

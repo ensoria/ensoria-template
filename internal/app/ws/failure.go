@@ -23,7 +23,8 @@ import (
 //   - 500 internal_error: this side could not complete the handshake;
 //   - 400 or 405 invalid_handshake: the request is not a WebSocket handshake.
 //     The status is the library's: 405 for a method other than GET, 400 for
-//     anything else.
+//     anything else. The library adds "Allow: GET" to the 405 itself, so the
+//     response built here names no header.
 //
 // The cause is read from the error where the library gives one, and the status
 // decides the rest.
