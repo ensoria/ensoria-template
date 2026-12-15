@@ -8,6 +8,48 @@
 
 フレームワークが出来上がるのを楽しみにしてくださいね！
 
+## Seeding with multiple locales
+
+`encli seed --locale` selects the default Faker `f` passed to `Seed(f faker.Faker) ([]T, error)`. It defaults to `en_US`. To combine locales in the same Seeder or to use a different locale for later records, keep `f` as the default and create a separate Faker with `faker.CreateWithLocale`.
+
+This Seeder uses the default locale and `ja_JP` for two fields in the same record. The additional Faker reports template failures through `WithRenderErrorHandler`. Returning those errors from `Seed` lets the runner stop before clearing or writing any table.
+
+```go
+package seeder
+
+import (
+	"errors"
+
+	"github.com/ensoria/gofake/pkg/faker"
+	"github.com/ensoria/gofake/pkg/faker/provider/locale/ja_JP"
+)
+
+type localizedName struct {
+	DisplayName  string `db:"display_name"`
+	JapaneseName string `db:"japanese_name"`
+}
+
+type nameSeeder struct{}
+
+func (*nameSeeder) TableName() string { return "localized_names" }
+
+func (*nameSeeder) Seed(f faker.Faker) ([]localizedName, error) {
+	var renderErrors []error
+	jp := faker.CreateWithLocale(ja_JP.New(), faker.WithRenderErrorHandler(func(err error) {
+		renderErrors = append(renderErrors, err)
+	}))
+	row := localizedName{
+		DisplayName:  f.Person().Name(),
+		JapaneseName: jp.Person().Name(),
+	}
+	if err := errors.Join(renderErrors...); err != nil {
+		return nil, err
+	}
+	return []localizedName{row}, nil
+}
+```
+
+Register the Seeder with `seeder.Add` from `github.com/ensoria/encli/pkg/seeder`, passing the directory name of its module. The runner handles render errors from `f`.
 
 ## HTTP エンドポイントの書き方（`restkit.Endpoint`）
 
