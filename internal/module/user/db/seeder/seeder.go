@@ -21,7 +21,7 @@ func (s *UserSeeder) TableName() string { return "users" }
 //  1. seedするカラムだけを含む構造体を`model`とは別に定義し、それを`Seeder`の`T`型として使用する（最もシンプルな方法）。
 //  2. カスタム型に`database/sql/driver`パッケージの`Valuer`インターフェース（`Value() (driver.Value, error)`メソッド）を実装する。
 //     これにより、`model`の型をそのまま使いながら、seedの際にカスタム型の値を適切に変換することができる。
-func (s *UserSeeder) Seed(f faker.Faker) []model.User {
+func (s *UserSeeder) Seed(f faker.Faker) ([]model.User, error) {
 	now := time.Now()
 	nickName1 := sql.NullString{String: f.Person().FirstName(), Valid: true}
 	birthDate1 := f.Time().Past()
@@ -38,7 +38,7 @@ func (s *UserSeeder) Seed(f faker.Faker) []model.User {
 		},
 		{Name: f.Person().Name(), CreatedAt: now, UpdatedAt: now},
 		{Name: f.Person().Name()}, // null以外のフィールドで、ゼロ値の場合は、カラムに設定された`DEFAULT`が適用される
-	}
+	}, nil
 }
 
 func init() {
