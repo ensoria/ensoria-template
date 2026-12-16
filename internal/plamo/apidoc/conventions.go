@@ -86,11 +86,10 @@ const (
 const (
 	MiddlewareCSRF = apicontract.MiddlewareCSRF
 
-	MiddlewareLogging            = "logging"
-	MiddlewareRecovery           = "recovery"
-	MiddlewareVerifyBodyParsable = "verify-body-parsable"
-	MiddlewareCORS               = "cors"
-	MiddlewareAuth               = "auth"
+	MiddlewareLogging  = "logging"
+	MiddlewareRecovery = "recovery"
+	MiddlewareCORS     = "cors"
+	MiddlewareAuth     = "auth"
 )
 
 // CORS は CONVENTIONS の CORS 規約(config の文字列表現をそのまま持つ)。
@@ -103,8 +102,10 @@ type CORS struct {
 	MaxAge           int    `json:"max_age,omitempty"`
 }
 
-// CommonErrorSchema は共通エラー本文の型からスキーマ + example を組む。
-// describe 側で共通エラー型(例: dto.Error)を渡して Conventions.CommonError に入れる。
+// CommonErrorSchema builds the schema, with an example, of the error body every
+// endpoint shares. describe hands it the application's error type
+// (restkit.ErrorEnvelope in this template) and puts the result in
+// Conventions.CommonError.
 func CommonErrorSchema(t reflect.Type) *Schema {
 	s := SchemaFromType(t)
 	if s != nil {

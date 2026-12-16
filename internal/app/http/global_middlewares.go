@@ -82,10 +82,6 @@ var globalMiddlewareChain = []globalMiddleware{
 		},
 	},
 	{
-		Name:  apidoc.MiddlewareVerifyBodyParsable,
-		Build: func(*globalMiddlewareDeps) rest.Middleware { return mw.VerifyBodyParsable },
-	},
-	{
 		Name:  apidoc.MiddlewareCORS,
 		Build: func(d *globalMiddlewareDeps) rest.Middleware { return middleware.CORS(d.cors) },
 	},

@@ -9,12 +9,19 @@ import (
 	"github.com/ensoria/ensoria-template/internal/app/apiinfo"
 	authApp "github.com/ensoria/ensoria-template/internal/app/auth"
 	apphttp "github.com/ensoria/ensoria-template/internal/app/http"
-	httpdto "github.com/ensoria/ensoria-template/internal/app/http/dto"
 	"github.com/ensoria/ensoria-template/internal/plamo/apidoc"
 	"github.com/ensoria/ensoria-template/internal/plamo/dikit"
+	"github.com/ensoria/ensoria-template/internal/plamo/restkit"
 	"github.com/ensoria/rest/pkg/rest"
 	"go.uber.org/fx"
 )
+
+// commonErrorType is the body of every error the application answers over
+// HTTP: an endpoint's own errors and refusals, a refused WebSocket handshake,
+// and the answers the pipeline gives on its own behalf (the 500, the timeout's
+// 503 and the 415). Both the HTTP and the messaging documents state it from
+// here, so that neither can describe a shape the application does not send.
+var commonErrorType = reflect.TypeFor[restkit.ErrorEnvelope]()
 
 // BuildHTTP は HTTP モジュールを実インフラなしで解決し、APISpec を返す。
 func BuildHTTP(envVal *string) (*apidoc.APISpec, error) {
@@ -56,7 +63,7 @@ func resolveHTTPModules() ([]*rest.Module, error) {
 // buildConventions は config / pipeline 由来の共通規約を集める。
 func buildConventions(envVal string) *apidoc.Conventions {
 	conv := &apidoc.Conventions{
-		CommonError: apidoc.CommonErrorSchema(reflect.TypeOf(httpdto.Error{})),
+		CommonError: apidoc.CommonErrorSchema(commonErrorType),
 		// Taken from where the chain is built rather than restated here, so the
 		// two cannot say different things. See http.GlobalMiddlewareNames.
 		GlobalMiddlewares: apphttp.GlobalMiddlewareNames(),

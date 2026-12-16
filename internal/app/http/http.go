@@ -4,13 +4,14 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/ensoria/config/pkg/registry"
-	"github.com/ensoria/ensoria-template/internal/app/http/dto"
 	"github.com/ensoria/ensoria-template/internal/middleware"
 	"github.com/ensoria/ensoria-template/internal/plamo/authkit"
 	"github.com/ensoria/ensoria-template/internal/plamo/dikit"
 	"github.com/ensoria/ensoria-template/internal/plamo/initiator"
+	"github.com/ensoria/ensoria-template/internal/plamo/restkit"
 	"github.com/ensoria/loggear/pkg/loggear"
 	"github.com/ensoria/rest/pkg/pipeline"
 	"github.com/ensoria/rest/pkg/rest"
@@ -100,12 +101,6 @@ func createHTTPPipeline(
 	scopes authkit.ScopeExpander,
 	claims *initiator.ClaimSet,
 ) (*pipeline.HTTP, error) {
-	// TODO: 別のファイルに分ける
-	panicResponse := &rest.Response{
-		Code: http.StatusInternalServerError,
-		Body: &dto.Error{Message: "internal server error"},
-	}
-
 	configParams, err := registry.ModuleParams("default")
 	if err != nil {
 		return nil, fmt.Errorf("default config parameters not found: %w", err)
@@ -131,27 +126,48 @@ func createHTTPPipeline(
 		return nil, err
 	}
 
-	// Layer 2: リクエスト単位（ハンドラ実行）のタイムアウト超過時に返すレスポンス
-	timeoutResponse := &rest.Response{
-		Code: http.StatusServiceUnavailable,
-		Body: &dto.Error{Message: "request timeout"},
-	}
+	return newHTTPPipeline(modules, configParams.Server.HandlerTimeout, &globalMiddlewareDeps{
+		cors:        configParams.CORS,
+		crossOrigin: crossOrigin,
+		verifier:    verifier,
+		scopes:      scopes,
+		claims:      claims,
+	}), nil
+}
+
+// newHTTPPipeline assembles the pipeline from settings that have already been
+// read and checked. It is apart from createHTTPPipeline so that tests build the
+// pipeline the application runs, its own answers included, without a
+// configuration registry.
+//
+// Every answer the pipeline gives on its own behalf is a restkit.ErrorEnvelope,
+// as every other error the application answers with is. The 500 is one value
+// handed to both the recovery middleware and the pipeline, so that a client
+// reads the same answer whichever of the two caught the failure: the middleware
+// catches a panic in the chain, and the pipeline a panic outside it, a handler
+// that answered nil, a response that could not be encoded and a stream that
+// failed before its first byte.
+//
+// deps is not modified: the 500 is put on a copy of it.
+//
+// handlerTimeout bounds computing the response (Layer 2; the connection-level
+// timeouts are the http.Server's), and 0 turns it off. A streamed body is
+// written after the response has been computed, so the timeout never cuts one
+// short, but the request's context keeps its deadline while the body is
+// written: a stream that stops when r.Context() is done ends at the timeout.
+func newHTTPPipeline(modules []*rest.Module, handlerTimeout time.Duration, deps *globalMiddlewareDeps) *pipeline.HTTP {
+	internalError := restkit.InternalErrorResponse()
+	chainDeps := *deps
+	chainDeps.panicResponse = internalError
 
 	return &pipeline.HTTP{
-		Modules: modules,
-		GlobalMiddlewares: globalMiddlewares(&globalMiddlewareDeps{
-			cors:          configParams.CORS,
-			crossOrigin:   crossOrigin,
-			verifier:      verifier,
-			scopes:        scopes,
-			claims:        claims,
-			panicResponse: panicResponse,
-		}),
-		// Layer 2: コントローラ/ミドルウェアチェーンの実行（=レスポンスの計算）の上限時間。
-		// 0で無効。ストリーミング/ファイル/WebSocketは対象外。
-		Timeout:         configParams.Server.HandlerTimeout,
-		TimeoutResponse: timeoutResponse,
-	}, nil
+		Modules:                      modules,
+		GlobalMiddlewares:            globalMiddlewares(&chainDeps),
+		Timeout:                      handlerTimeout,
+		TimeoutResponse:              restkit.TimeoutResponse(),
+		InternalErrorResponse:        internalError,
+		UnsupportedMediaTypeResponse: restkit.UnsupportedMediaTypeResponse(),
+	}
 }
 
 // HTTP/WebSocket controllers lifecycle registration

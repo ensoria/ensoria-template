@@ -3,7 +3,6 @@ package describe
 import (
 	"fmt"
 	"net/url"
-	"reflect"
 	"strings"
 
 	"github.com/ensoria/config/pkg/appconfig"
@@ -11,7 +10,6 @@ import (
 	assets "github.com/ensoria/ensoria-template"
 	"github.com/ensoria/ensoria-template/internal/app/apiinfo"
 	authApp "github.com/ensoria/ensoria-template/internal/app/auth"
-	httpdto "github.com/ensoria/ensoria-template/internal/app/http/dto"
 	wsApp "github.com/ensoria/ensoria-template/internal/app/ws"
 	inframb "github.com/ensoria/ensoria-template/internal/infra/mb"
 	"github.com/ensoria/ensoria-template/internal/plamo/apidoc"
@@ -245,7 +243,7 @@ func buildMessagingConventions(params *appconfig.Parameters) *msgdoc.Conventions
 		// Taken from the chain the router builds rather than restated here, so
 		// the two cannot say different things.
 		GlobalMiddlewares: wsApp.UpgradeGuardNames(),
-		CommonError:       apidoc.CommonErrorSchema(reflect.TypeOf(httpdto.Error{})),
+		CommonError:       apidoc.CommonErrorSchema(commonErrorType),
 		// The scope policy the running application enforces. It is not
 		// configuration, so it does not wait for the registry below.
 		ScopeImplications: authApp.ScopeImplicationTable(),

@@ -66,6 +66,22 @@ type endpointController[Req any, Res any] struct {
 	ep *Endpoint[Req, Res]
 }
 
+// The pipeline asks every controller which request bodies it accepts.
+var _ rest.BodyTypes = (*endpointController[NoBody, NoBody])(nil)
+
+// AcceptedBodyTypes tells the pipeline that the endpoint accepts a JSON body
+// only. A body of any other media type is refused with a 415 before the
+// endpoint runs, which keeps what the pipeline accepts in step with what Handle
+// can read: the body is decoded by vkit.RestRequestBody, which reads JSON
+// whatever the Content-Type says, so an XML body would otherwise get as far as
+// a puzzling 400 not_parsable.
+//
+// A fresh slice is returned each time, so that a caller that changes it cannot
+// change what every other request is checked against.
+func (c *endpointController[Req, Res]) AcceptedBodyTypes() []string {
+	return []string{rest.MediaTypeJSON}
+}
+
 // Handle は検証 → ハンドラ呼び出し → Result 変換の順で処理する。
 func (c *endpointController[Req, Res]) Handle(r *rest.Request) *rest.Response {
 	langs := preferredLangs(r)

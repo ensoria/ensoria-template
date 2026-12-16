@@ -52,10 +52,13 @@ func Auth(verifier authkit.Verifier, scopes authkit.ScopeExpander, claims *initi
 
 // withDiscardedCookies puts the verdict's discard instructions on the response.
 //
-// A nil response is left alone: some handlers answer with one, and there is
-// nowhere to put a Set-Cookie on it. The instruction is not lost for long — the
-// browser sends the same dead cookie with its next request, and that one gets
-// the instruction instead.
+// A nil response is left alone. No handler in this application answers with
+// one: the pipeline takes it for a defect, reports it and answers with a 500 of
+// its own, and that answer does not come back through this middleware, so there
+// is nowhere to put a Set-Cookie. The check stays so that the defect reaches the
+// pipeline as a nil rather than as a panic here. The instruction is not lost
+// for long — the browser sends the same dead cookie with its next request, and
+// that one gets the instruction instead.
 func withDiscardedCookies(res *rest.Response, result *authkit.VerifyResult) *rest.Response {
 	if res == nil || result == nil || len(result.Discard) == 0 {
 		return res

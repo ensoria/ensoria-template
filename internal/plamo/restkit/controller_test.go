@@ -237,6 +237,36 @@ var _ = Describe("endpoint controller", func() {
 			Expect(doc.Errors[0].Code).To(Equal("email_taken"))
 		})
 	})
+
+	// The body is decoded as JSON whatever its Content-Type, so declaring
+	// anything else would let the pipeline pass a body Handle cannot read.
+	Describe("AcceptedBodyTypes", func() {
+		It("tells the pipeline that the endpoint accepts JSON only", func() {
+			ctrl := restkit.NewController(newEndpoint(okHandle))
+
+			bodyTypes, ok := ctrl.(rest.BodyTypes)
+
+			Expect(ok).To(BeTrue(), "the pipeline would apply its own default instead")
+			Expect(bodyTypes.AcceptedBodyTypes()).To(Equal([]string{rest.MediaTypeJSON}))
+		})
+
+		It("declares the same for an endpoint that takes no body", func() {
+			ctrl := restkit.NewController(&restkit.Endpoint[restkit.NoBody, createRes]{
+				Handle: func(*rest.Request, *restkit.NoBody) (*rest.Result[createRes], error) { return nil, nil },
+			})
+
+			Expect(ctrl.(rest.BodyTypes).AcceptedBodyTypes()).To(Equal([]string{rest.MediaTypeJSON}))
+		})
+
+		It("hands out a list of its own each time, so a caller that changes one changes nothing else", func() {
+			bodyTypes := restkit.NewController(newEndpoint(okHandle)).(rest.BodyTypes)
+
+			first := bodyTypes.AcceptedBodyTypes()
+			first[0] = "text/plain"
+
+			Expect(bodyTypes.AcceptedBodyTypes()).To(Equal([]string{rest.MediaTypeJSON}))
+		})
+	})
 })
 
 // errorf は fmt を持ち込まずに簡単な error を作るテスト用ヘルパー。

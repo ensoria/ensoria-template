@@ -26,7 +26,6 @@ func NewGet(svc service.UserService, helloWorld *mbkit.Publication[dto.HelloWorl
 		IDPrefix: "usr",
 		Success:  http.StatusOK,
 		Security: &restkit.SecuritySpec{Scopes: []string{"users:read"}},
-		Produces: rest.MediaTypeXML, // このエンドポイントは XML を返す
 		// パスパラメータ id の検証。違反時はアダプタが 422 + field_errors を返す。
 		PathRules: []*rule.RuleSet{
 			{Field: "id", Rules: []rule.Rule{vkit.Required(), vkit.MaxLength(10)}},
