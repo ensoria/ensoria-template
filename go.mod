@@ -9,9 +9,9 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.105.0
 	github.com/ensoria/cache v0.0.1
 	github.com/ensoria/config v0.0.38
-	github.com/ensoria/encli v0.0.13
+	github.com/ensoria/encli v0.0.14
 	github.com/ensoria/file v0.0.1
-	github.com/ensoria/gofake v0.0.9
+	github.com/ensoria/gofake v0.0.10
 	github.com/ensoria/grpcgear v0.0.4
 	github.com/ensoria/loggear v0.0.2
 	github.com/ensoria/mb v0.0.8
