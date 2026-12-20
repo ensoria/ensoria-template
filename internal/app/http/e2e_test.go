@@ -316,19 +316,27 @@ var _ = Describe("authentication and authorization over HTTP", func() {
 	})
 
 	// The pipeline checks the media type right before the endpoint, after
-	// every global middleware. An anonymous caller should still be told to
-	// authenticate first, as with validation, rather than learn what the
-	// endpoint accepts.
+	// every global middleware, and after asking the endpoint whether it
+	// serves the caller (rest.Admitter). A caller the endpoint refuses is
+	// told so, as with validation, rather than learn what the endpoint
+	// accepts.
 	Describe("a request body that is not JSON", func() {
 		It("answers 401 rather than 415 to an anonymous caller", func() {
-			// FIXME: consider fixing the implementation.
-			Skip("the endpoint's own authorization runs after the pipeline's media type check")
-
 			status, body := call(server, http.MethodPost, "/validated",
 				map[string]string{"Content-Type": "application/xml"}, `<name>taro</name>`)
 
 			Expect(status).To(Equal(http.StatusUnauthorized))
 			Expect(errorCode(body)).To(Equal(restkit.UnauthenticatedCode))
+		})
+
+		It("answers 403 rather than 415 to a caller without the scope", func() {
+			headers := bearer("things:read")
+			headers["Content-Type"] = "application/xml"
+
+			status, body := call(server, http.MethodPost, "/validated", headers, `<name>taro</name>`)
+
+			Expect(status).To(Equal(http.StatusForbidden))
+			Expect(errorCode(body)).To(Equal(restkit.ForbiddenCode))
 		})
 
 		// It used to reach the endpoint and be refused there with a 400

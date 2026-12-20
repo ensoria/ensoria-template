@@ -82,12 +82,29 @@ func (c *endpointController[Req, Res]) AcceptedBodyTypes() []string {
 	return []string{rest.MediaTypeJSON}
 }
 
+// The pipeline asks every controller whether it takes the request before it
+// looks at the body.
+var _ rest.Admitter = (*endpointController[NoBody, NoBody])(nil)
+
+// Admit refuses a caller the endpoint's Security does not admit, with the 401
+// or 403 Handle would give. The pipeline asks before it checks the body, so a
+// caller the endpoint would refuse is told so, rather than told by a 415 which
+// media types the endpoint reads.
+func (c *endpointController[Req, Res]) Admit(r *rest.Request) *rest.Response {
+	return authorize(c.ep.Security, r)
+}
+
 // Handle は検証 → ハンドラ呼び出し → Result 変換の順で処理する。
 func (c *endpointController[Req, Res]) Handle(r *rest.Request) *rest.Response {
 	langs := preferredLangs(r)
 
 	// 0. 呼び出し元の確認。検証より先に行う —— 認証されていない相手に
 	//    どんなフィールドがありどう制約されているかを教えないため。
+	//
+	// Through the pipeline, Admit has asked the same before the body check.
+	// It is asked again here so that Handle called directly is no less
+	// strict; the answer is the same, since nothing between the two changes
+	// who the caller is.
 	if res := authorize(c.ep.Security, r); res != nil {
 		return res
 	}
@@ -249,7 +266,8 @@ func errorResponse(err error) *rest.Response {
 // not theirs to see, and the record written alongside is where it is said.
 //
 // It is exported so that every 500 this application answers reads the same,
-// whichever part of it gave up.
+// whichever part of it gave up. Each call builds a new response, so the
+// function itself is what the pipeline and the recovery middleware are given.
 func InternalErrorResponse() *rest.Response {
 	return &rest.Response{
 		Code: http.StatusInternalServerError,

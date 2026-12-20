@@ -118,7 +118,7 @@ func serveSessions(cfg *appconfig.Auth, store sessionkit.Store, allowOrigin stri
 			cors:          &appconfig.CORS{AllowOriginVal: allowOrigin, AllowCredentialsVal: allowOrigin != ""},
 			crossOrigin:   crossOrigin,
 			verifier:      verifier,
-			panicResponse: &rest.Response{Code: http.StatusInternalServerError},
+			panicResponse: restkit.InternalErrorResponse,
 		}),
 	}
 	mux := http.NewServeMux()

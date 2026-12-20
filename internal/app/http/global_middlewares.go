@@ -23,12 +23,14 @@ import (
 // rather than a parameter list so that an entry below can ignore what it does
 // not need without every entry restating the whole list.
 type globalMiddlewareDeps struct {
-	cors          *appconfig.CORS
-	crossOrigin   middleware.CrossOriginChecker
-	verifier      authkit.Verifier
-	scopes        authkit.ScopeExpander
-	claims        *initiator.ClaimSet
-	panicResponse *rest.Response
+	cors        *appconfig.CORS
+	crossOrigin middleware.CrossOriginChecker
+	verifier    authkit.Verifier
+	scopes      authkit.ScopeExpander
+	claims      *initiator.ClaimSet
+	// panicResponse builds the recovery middleware's answer to a panic, a new
+	// one for each.
+	panicResponse func() *rest.Response
 }
 
 // globalMiddleware is one link of the chain: the name it is known by outside

@@ -36,6 +36,9 @@ const unsupportedMediaTypeMessage = "the request body is not in a media type thi
 // and that the same request may well succeed shortly. A timeout says less: the
 // handler is still running when this is sent, and it may yet finish what it was
 // asked to do, so repeating a request that changes something can do it twice.
+//
+// Each call builds a new response, so the function itself is what the pipeline
+// is given.
 func TimeoutResponse() *rest.Response {
 	return &rest.Response{
 		Code: http.StatusServiceUnavailable,
@@ -51,7 +54,9 @@ func TimeoutResponse() *rest.Response {
 // restkit accepts JSON only (see endpointController.AcceptedBodyTypes).
 //
 // The pipeline adds the list of what the endpoint accepts to it: Accept-Post for
-// a POST and Accept-Patch for a PATCH.
+// a POST and Accept-Patch for a PATCH. That, and the headers the middlewares add
+// on its way back, are why each call builds a new response: the function
+// itself is what the pipeline is given.
 func UnsupportedMediaTypeResponse() *rest.Response {
 	return &rest.Response{
 		Code: http.StatusUnsupportedMediaType,

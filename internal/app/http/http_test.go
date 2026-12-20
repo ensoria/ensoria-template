@@ -159,7 +159,7 @@ var _ = Describe("newHTTPPipeline", func() {
 
 	internalError := restkit.InternalErrorResponse().Body
 
-	It("answers a panic in the chain with the shared 500", func() {
+	It("answers a panic in the chain with the restkit 500", func() {
 		p := newHTTPPipeline([]*rest.Module{{Path: muxHTTPPath, Get: panickingController{}}}, 0, pipelineDeps(trustedOrigins))
 
 		rec := serveThrough(p, http.MethodGet, "", "", "")
@@ -179,7 +179,7 @@ var _ = Describe("newHTTPPipeline", func() {
 		Expect(envelopeOf(rec)).To(Equal(internalError))
 	})
 
-	It("answers a request that outlives the handler timeout with the shared timeout answer", func() {
+	It("answers a request that outlives the handler timeout with the restkit timeout answer", func() {
 		blocked := &blockedController{release: make(chan struct{})}
 		DeferCleanup(func() { close(blocked.release) })
 		p := newHTTPPipeline([]*rest.Module{{Path: muxHTTPPath, Get: blocked}}, blockedTimeout, pipelineDeps(trustedOrigins))
@@ -190,7 +190,7 @@ var _ = Describe("newHTTPPipeline", func() {
 		Expect(envelopeOf(rec)).To(Equal(restkit.TimeoutResponse().Body))
 	})
 
-	It("answers a body that is not JSON with the shared 415, saying what the endpoint accepts", func() {
+	It("answers a body that is not JSON with the restkit 415, saying what the endpoint accepts", func() {
 		endpoint := restkit.NewController(&restkit.Endpoint[e2eBody, e2eBody]{
 			Success:  http.StatusOK,
 			Security: &restkit.SecuritySpec{Public: true},
@@ -215,18 +215,12 @@ var _ = Describe("newHTTPPipeline", func() {
 		Expect(deps.panicResponse).To(BeNil())
 	})
 
-	// The 415 is one value shared by every request, and it travels back out
-	// through CORS, which adds the caller's origin to the response it gets.
-	// Were the shared value handed to the chain as it is, the first caller's
-	// origin would stay on it and be sent to every caller after, and a cookie
-	// the auth middleware asked to discard would follow the same way.
-	//
-	// PUT is the method that gets no Accept-* header, so nothing makes a copy
-	// of the shared value on the way.
+	// The 415 travels back out through CORS, which adds the caller's origin
+	// to the response it gets. Were one value answered to every request, the
+	// first caller's origin would stay on it and be sent to every caller
+	// after, and a cookie the auth middleware asked to discard would follow
+	// the same way.
 	It("answers each request's 415 with that request's own CORS headers", func() {
-		// FIXME: consider fixing the implementation.
-		Skip("rest hands the shared UnsupportedMediaTypeResponse to the chain as it is")
-
 		p := newHTTPPipeline([]*rest.Module{{Path: muxHTTPPath, Put: okController{}}}, 0, pipelineDeps(trustedOrigins))
 
 		first := serveThrough(p, http.MethodPut, "application/xml", "https://a.example", "<a/>")
@@ -236,6 +230,5 @@ var _ = Describe("newHTTPPipeline", func() {
 		Expect(first.Header().Get("Access-Control-Allow-Origin")).To(Equal("https://a.example"))
 		Expect(second.Code).To(Equal(http.StatusUnsupportedMediaType))
 		Expect(second.Header().Get("Access-Control-Allow-Origin")).To(Equal("https://b.example"))
-		Expect(p.UnsupportedMediaTypeResponse.AddHeaders).To(BeEmpty())
 	})
 })

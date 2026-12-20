@@ -164,6 +164,71 @@ var _ = Describe("endpoint security", func() {
 	})
 })
 
+// The pipeline asks Admit before it checks the body, so that a caller the
+// endpoint refuses hears the refusal rather than which bodies it accepts.
+var _ = Describe("endpoint admission", func() {
+	jwtCaller := func(scopes ...string) *authkit.Principal {
+		return &authkit.Principal{Subject: "usr_1", Scheme: authkit.SchemeJWT, Scopes: scopes}
+	}
+	writes := &restkit.SecuritySpec{Scopes: []string{"users:write"}}
+	admitter := func(security *restkit.SecuritySpec) rest.Admitter {
+		a, ok := guarded(security).(rest.Admitter)
+		Expect(ok).To(BeTrue(), "the pipeline would check the body before the caller")
+		return a
+	}
+
+	It("refuses an anonymous caller of an endpoint that needs one with 401", func() {
+		res := admitter(writes).Admit(callerRequest(nil))
+
+		Expect(res).NotTo(BeNil())
+		Expect(res.Code).To(Equal(http.StatusUnauthorized))
+		Expect(res.Body.(*restkit.ErrorEnvelope).Error.Code).To(Equal(restkit.UnauthenticatedCode))
+	})
+
+	It("refuses a caller missing a required scope with 403", func() {
+		res := admitter(writes).Admit(callerRequest(jwtCaller("users:read")))
+
+		Expect(res).NotTo(BeNil())
+		Expect(res.Code).To(Equal(http.StatusForbidden))
+		Expect(res.Body.(*restkit.ErrorEnvelope).Error.Code).To(Equal(restkit.ForbiddenCode))
+	})
+
+	It("lets a caller the declaration admits through", func() {
+		Expect(admitter(writes).Admit(callerRequest(jwtCaller("users:write")))).To(BeNil())
+	})
+
+	It("lets anyone through an endpoint declared public", func() {
+		Expect(admitter(&restkit.SecuritySpec{Public: true}).Admit(callerRequest(nil))).To(BeNil())
+	})
+
+	// Handle asks again, so that it is no less strict when called directly.
+	// The two must agree, or the answer would depend on the way in.
+	DescribeTable("answers as Handle does",
+		func(caller *authkit.Principal) {
+			ctrl := guarded(writes)
+
+			admitted := ctrl.(rest.Admitter).Admit(callerRequest(caller))
+			handled := ctrl.Handle(callerRequest(caller))
+
+			Expect(admitted).NotTo(BeNil())
+			Expect(admitted.Code).To(Equal(handled.Code))
+			Expect(admitted.Body).To(Equal(handled.Body))
+		},
+		Entry("an anonymous caller", nil),
+		Entry("a caller without the scope", jwtCaller("users:read")),
+	)
+
+	It("hands out a refusal of its own each time, which the middlewares may change", func() {
+		a := admitter(writes)
+
+		first := a.Admit(callerRequest(nil))
+		second := a.Admit(callerRequest(nil))
+
+		Expect(first).NotTo(BeIdenticalTo(second))
+		Expect(first.Body).NotTo(BeIdenticalTo(second.Body))
+	})
+})
+
 var _ = Describe("RequiresAuthentication", func() {
 	// An application whose endpoints need a caller but that configured no way to
 	// verify one would refuse every request at runtime. Catching it at startup

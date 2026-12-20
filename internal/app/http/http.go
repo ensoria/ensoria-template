@@ -141,12 +141,17 @@ func createHTTPPipeline(
 // configuration registry.
 //
 // Every answer the pipeline gives on its own behalf is a restkit.ErrorEnvelope,
-// as every other error the application answers with is. The 500 is one value
-// handed to both the recovery middleware and the pipeline, so that a client
-// reads the same answer whichever of the two caught the failure: the middleware
-// catches a panic in the chain, and the pipeline a panic outside it, a handler
-// that answered nil, a response that could not be encoded and a stream that
-// failed before its first byte.
+// as every other error the application answers with is. Each is handed over as
+// the restkit constructor that builds it, never as a value: the pipeline calls
+// it for every request it answers, so that what the middlewares add to the
+// answer on its way back (CORS headers, a cookie to discard) stays on that
+// request's answer.
+//
+// The 500 is built by one constructor handed to both the recovery middleware
+// and the pipeline, so that a client reads the same answer whichever of the two
+// caught the failure: the middleware catches a panic in the chain, and the
+// pipeline a panic outside it, a handler that answered nil, a response that
+// could not be encoded and a stream that failed before its first byte.
 //
 // deps is not modified: the 500 is put on a copy of it.
 //
@@ -156,17 +161,16 @@ func createHTTPPipeline(
 // short, but the request's context keeps its deadline while the body is
 // written: a stream that stops when r.Context() is done ends at the timeout.
 func newHTTPPipeline(modules []*rest.Module, handlerTimeout time.Duration, deps *globalMiddlewareDeps) *pipeline.HTTP {
-	internalError := restkit.InternalErrorResponse()
 	chainDeps := *deps
-	chainDeps.panicResponse = internalError
+	chainDeps.panicResponse = restkit.InternalErrorResponse
 
 	return &pipeline.HTTP{
 		Modules:                      modules,
 		GlobalMiddlewares:            globalMiddlewares(&chainDeps),
 		Timeout:                      handlerTimeout,
-		TimeoutResponse:              restkit.TimeoutResponse(),
-		InternalErrorResponse:        internalError,
-		UnsupportedMediaTypeResponse: restkit.UnsupportedMediaTypeResponse(),
+		TimeoutResponse:              restkit.TimeoutResponse,
+		InternalErrorResponse:        restkit.InternalErrorResponse,
+		UnsupportedMediaTypeResponse: restkit.UnsupportedMediaTypeResponse,
 	}
 }
 
