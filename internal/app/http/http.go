@@ -153,6 +153,9 @@ func createHTTPPipeline(
 // pipeline a panic outside it, a handler that answered nil, a response that
 // could not be encoded and a stream that failed before its first byte.
 //
+// Every failure the pipeline answers for itself is recorded by
+// logPipelineFailure, beside the panic_log the recovery middleware writes.
+//
 // deps is not modified: the 500 is put on a copy of it.
 //
 // handlerTimeout bounds computing the response (Layer 2; the connection-level
@@ -171,6 +174,7 @@ func newHTTPPipeline(modules []*rest.Module, handlerTimeout time.Duration, deps 
 		TimeoutResponse:              restkit.TimeoutResponse,
 		InternalErrorResponse:        restkit.InternalErrorResponse,
 		UnsupportedMediaTypeResponse: restkit.UnsupportedMediaTypeResponse,
+		OnFailure:                    logPipelineFailure,
 	}
 }
 

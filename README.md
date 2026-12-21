@@ -179,7 +179,12 @@ noise, and a WARN that suddenly fires a thousand times is an incident.**
 
 | `type` | Level | What happened | Page? |
 |---|---|---|---|
-| `panic_log` | ERROR | A request failed for a reason nobody anticipated | **Yes** |
+| `panic_log` | ERROR | A request failed for a reason nobody anticipated, a panic in the middle of a streamed body included; `outcome` says what the client got | **Yes** |
+| `nil_response_log` | ERROR | A handler or middleware answered with no response; the endpoint answers 500 | **Yes** |
+| `response_encode_failed_log` | ERROR | A response body could not be encoded, or named a media type nothing writes; the client got a 500 | **Yes** |
+| `response_func_failed_log` | ERROR | A function the pipeline builds its own timeout, 500 or 415 answer with returned nothing; the client got rest's default answer | **Yes** |
+| `pipeline_failure_log` | ERROR | The pipeline reported a failure of a kind this application has no record for yet | **Yes** |
+| `stream_failed_log` | ERROR | A streamed body returned an error while its client was still there | On a rate |
 | `subscriber_panic_log` | ERROR | A broker message handler panicked | **Yes** |
 | `session_store_unavailable_log` | ERROR | The session store could not be asked about a cookie | **Yes** |
 | `session_not_created_log` | ERROR | A caller with a good token was not given a session | **Yes** |
@@ -265,6 +270,43 @@ flushed table — has every connection it backs closed within one recheck
 interval. Nothing else in this table pages for that, because the store is
 answering.
 
+**The failure records say what the client got, in `outcome`.** `panic_log`,
+`nil_response_log`, `stream_failed_log`, `response_encode_failed_log`,
+`response_func_failed_log` and `pipeline_failure_log` all carry it, whether the
+recovery middleware or the pipeline itself caught the failure:
+
+| `outcome` | What the client got |
+|---|---|
+| `internal_error` | The 500 |
+| `aborted` | The status and part of a streamed body, then a cut connection |
+| `timed_out` | The timeout's 503, sent before the failure: the handler kept running and failed afterwards |
+| `client_gone` | Nothing more: the client had left |
+| `default_response` | rest's default answer, in place of one a response function failed to build |
+
+`outcome = "aborted"` finds every response that was cut short, whichever kind of
+failure cut it. A stream that failed because its client went away is not
+recorded at all: that is how an event stream ordinarily ends, when a browser tab
+closes. A panic is recorded whoever was listening.
+
+**A streamed response's `access_log` says 200 even when the stream failed.** The
+access record is written when the handler returns, before the body is streamed,
+so it cannot know how the stream went. A stream that failed leaves a
+`stream_failed_log` or a `panic_log` for the same request; look for those, not
+for the status.
+
+**`stream_failed_log` is a rate alert; the other failure records page.** A nil
+response, a body that cannot be encoded and a broken response function are
+defects in this code, and every request down that path fails the same way. A
+stream that returns an error may be reading from an outside API or storage that
+failed under it, so one alone says little; a sudden stream of them says the
+source is down. `pipeline_failure_log` means rest reported something new after
+an upgrade: the record carries the `kind`, and `logPipelineFailure` in
+[internal/app/http/logging.go](internal/app/http/logging.go) wants a case for it.
+
+A failure in building or writing the timeout's 503 comes without the request,
+since the handler may still be using it: that record has no `method`, `url` or
+`remote_addr`.
+
 **`initiator_header_malformed_log` names a producer that broke the convention.**
 The message or job was handled anyway, as `unknown`, so nothing failed; what was
 lost is who started it. The record carries the `source` (the channel or the job)
@@ -276,6 +318,36 @@ service sent a claim this application does not list, and it was dropped — whic
 is the rule working, not a fault. It is written once per claim name per process,
 so it cannot flood; look for it when a handler does not see a claim you expected,
 and add the name to the list if you meant to read it.
+
+### Request bodies
+
+An endpoint declared with `restkit` accepts a JSON request body
+(`application/json`) and nothing else. The pipeline checks the body's
+`Content-Type` before the endpoint runs, and answers any other media type with a
+415 in the same error envelope as every other error, listing what the endpoint
+accepts in `Accept-Post` (or `Accept-Patch`):
+
+```
+# HTTP/1.1 415 Unsupported Media Type
+# Accept-Post: application/json
+# {"error":{"code":"unsupported_media_type","message":"the request body is not in a media type this endpoint accepts"}}
+```
+
+- **The caller is judged first.** A caller the endpoint's `Security` refuses is
+  answered with that 401 or 403, not with the 415, so nobody the endpoint does
+  not serve learns what it would accept.
+- **A body that is JSON and does not parse is a 400** (`not_parsable`): the
+  media type was right, the content was not.
+- **A `+json` type is not JSON for this check.** `application/merge-patch+json`
+  carries JSON, but means something of its own, and is refused with a 415.
+- **A body without a `Content-Type` is refused too.** The pipeline takes it for
+  `application/octet-stream`; send the header with every JSON body.
+- A request without a body is not checked.
+
+An endpoint that takes another media type, a file upload for one, is not
+declared with `restkit` today. Write it as a plain `rest.Controller` that
+implements `rest.BodyTypes`; the `rest` README's "Request Bodies" section shows
+how.
 
 ### 誰が呼べるか: `Security`
 
@@ -2226,6 +2298,19 @@ HTTPサーバのタイムアウトは **2層** で構成されています。値
 
 - **ストリーミング・WebSocket は対象外**です。ストリーミング/ファイルレスポンスは「計算」の後に書き込まれるため上限の対象外、WebSocket は別ルータ（`wsrouter`）のため影響を受けません。
 - **重要**: タイムアウトでクライアントにはレスポンスが返りますが、打ち切られたコントローラの処理自体を中断させるには、コントローラが `r.Context()` を下流（DB クエリ・外部 HTTP 呼び出し等）へ伝播させる必要があります。詳細は `rest` の README「Request Timeout」を参照してください。
+
+The answer is `restkit.TimeoutResponse`, built for each request by
+`newHTTPPipeline` in [internal/app/http/http.go](internal/app/http/http.go). A
+handler that fails after it was sent is still recorded, with
+`outcome = "timed_out"` (see [What to alert on](#what-to-alert-on)).
+
+**A streamed body keeps the request's deadline.** The timeout does not cut a
+stream short by itself, but `r.Context()` is still the context with the
+`HTTP_HANDLER_TIMEOUT` deadline while the body is written, so a stream that
+stops when the context is done ends at the timeout. A stream meant to outlive
+it needs a pipeline of its own with no timeout; the `rest` README's "Streaming
+Responses and WebSocket" section explains how, and why
+`context.WithoutCancel` is not the answer.
 
 ## The gRPC server
 
