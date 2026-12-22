@@ -133,7 +133,7 @@ var _ = Describe("logPipelineFailure", func() {
 		Expect(record).To(HaveKeyWithValue("panic_value", "boom"))
 		Expect(record).To(HaveKeyWithValue("stack_trace", "stack"))
 		Expect(record).To(HaveKeyWithValue("method", http.MethodGet))
-		Expect(record).To(HaveKeyWithValue("url", "/things"))
+		Expect(record).To(HaveKeyWithValue("path", "/things"))
 		Expect(record).To(HaveKey("remote_addr"))
 	})
 
@@ -164,7 +164,7 @@ var _ = Describe("logPipelineFailure", func() {
 			Expect(record).To(HaveKeyWithValue("level", "ERROR"))
 			Expect(record).To(HaveKeyWithValue("outcome", string(f.Outcome)))
 			Expect(record).To(HaveKeyWithValue("method", http.MethodGet))
-			Expect(record).To(HaveKeyWithValue("url", "/things"))
+			Expect(record).To(HaveKeyWithValue("path", "/things"))
 			Expect(record).NotTo(HaveKey("panic_value"))
 			if f.Err != nil {
 				Expect(record).To(HaveKeyWithValue("error", f.Err.Error()))
@@ -234,8 +234,22 @@ var _ = Describe("logPipelineFailure", func() {
 		record := decodeRecord(lines[0])
 		Expect(record).To(HaveKeyWithValue("type", LogTypeResponseEncodeFailed))
 		Expect(record).NotTo(HaveKey("method"))
-		Expect(record).NotTo(HaveKey("url"))
+		Expect(record).NotTo(HaveKey("path"))
 		Expect(record).NotTo(HaveKey("remote_addr"))
+	})
+
+	// A query string can carry a secret, and a failure can be provoked on
+	// purpose with a crafted one: the record names the path alone.
+	It("identifies the request by its path, leaving the query string out", func() {
+		req := rest.NewRequest(httptest.NewRequest(http.MethodGet, "/things?token=s3cret", nil))
+
+		lines := captureLogLines(func() {
+			logPipelineFailure(&pipeline.Failure{Kind: pipeline.FailureNilResponse, Request: req, Outcome: pipeline.OutcomeInternalError})
+		})
+
+		Expect(decodeRecord(lines[0])).To(HaveKeyWithValue("path", "/things"))
+		Expect(string(lines[0])).NotTo(ContainSubstring("s3cret"))
+		Expect(decodeRecord(lines[0])).NotTo(HaveKey("url"))
 	})
 
 	// A newer rest may report a kind this file has no case for. Dropping it
@@ -332,8 +346,9 @@ var _ = Describe("logPipelineFailure through the pipeline", func() {
 		)))
 	})
 
-	// The access_log says 200 for this request: it is written when the chain
-	// returns, before the stream runs. The panic_log is what says otherwise.
+	// The access_log says 200 for this request, the status the client got
+	// before the connection was cut; its outcome and the panic_log are what
+	// say the stream did not complete.
 	It("records a stream panic after the first byte as a panic_log, its connection cut", func() {
 		ctrl := streaming(func(w *rest.ResponseWriter) error {
 			_, _ = w.Write([]byte("data: 1\n\n"))
@@ -345,7 +360,10 @@ var _ = Describe("logPipelineFailure through the pipeline", func() {
 			Expect(func() { serveRequest(standard(ctrl), get()) }).To(PanicWith(http.ErrAbortHandler))
 		})
 
-		Expect(recordsOfType(lines, "access_log")).To(ConsistOf(HaveKeyWithValue("status_code", float64(http.StatusOK))))
+		Expect(recordsOfType(lines, "access_log")).To(ConsistOf(SatisfyAll(
+			HaveKeyWithValue("status_code", float64(http.StatusOK)),
+			HaveKeyWithValue("outcome", string(pipeline.OutcomeAborted)),
+		)))
 		Expect(recordsOfType(lines, "panic_log")).To(ConsistOf(HaveKeyWithValue("outcome", string(pipeline.OutcomeAborted))))
 	})
 
@@ -396,5 +414,149 @@ var _ = Describe("logPipelineFailure through the pipeline", func() {
 
 		Expect(rec.Code).To(Equal(http.StatusInternalServerError))
 		Expect(recordsOfType(lines, LogTypeResponseEncodeFailed)).To(ConsistOf(HaveKey("error")))
+	})
+})
+
+var _ = Describe("logServed", func() {
+	served := func() *pipeline.Served {
+		req := httptest.NewRequest(http.MethodGet, "/things?token=s3cret", nil)
+		req.Header.Set("User-Agent", "probe/1.0")
+		return &pipeline.Served{
+			Request:  req,
+			Status:   http.StatusOK,
+			Bytes:    42,
+			Duration: 1500 * time.Millisecond,
+			Outcome:  pipeline.OutcomeCompleted,
+		}
+	}
+
+	It("writes one INFO access_log with what the client was sent", func() {
+		lines := captureLogLines(func() { logServed(served()) })
+
+		Expect(lines).To(HaveLen(1))
+		Expect(bytes.Count(lines[0], []byte(`"type":`))).To(Equal(1))
+		record := decodeRecord(lines[0])
+		Expect(record).To(HaveKeyWithValue("type", "access_log"))
+		Expect(record).To(HaveKeyWithValue("level", "INFO"))
+		Expect(record).To(HaveKeyWithValue("method", http.MethodGet))
+		Expect(record).To(HaveKeyWithValue("status_code", float64(http.StatusOK)))
+		Expect(record).To(HaveKeyWithValue("outcome", string(pipeline.OutcomeCompleted)))
+		Expect(record).To(HaveKeyWithValue("duration_ms", float64(1500)))
+		Expect(record).To(HaveKeyWithValue("bytes", float64(42)))
+		Expect(record).To(HaveKey("remote_addr"))
+		Expect(record).To(HaveKeyWithValue("user_agent", "probe/1.0"))
+	})
+
+	It("identifies the request by its path, leaving the query string out", func() {
+		lines := captureLogLines(func() { logServed(served()) })
+
+		Expect(decodeRecord(lines[0])).To(HaveKeyWithValue("path", "/things"))
+		Expect(string(lines[0])).NotTo(ContainSubstring("s3cret"))
+	})
+
+	// A failure has an ERROR record of its own; this one stays INFO so that
+	// one failure does not fire two alerts.
+	It("stays INFO for a request that failed", func() {
+		s := served()
+		s.Status = http.StatusInternalServerError
+		s.Outcome = pipeline.OutcomeInternalError
+
+		lines := captureLogLines(func() { logServed(s) })
+
+		Expect(decodeRecord(lines[0])).To(HaveKeyWithValue("level", "INFO"))
+	})
+})
+
+// The access_log as the application writes it: through the pipeline
+// newHTTPPipeline builds. Before it was written from OnServed, a middleware
+// wrote it from the response the chain returned, and every row below but the
+// first said 200.
+var _ = Describe("the access log through the pipeline", func() {
+	const trustedOrigins = "https://a.example"
+
+	get := func() *http.Request { return httptest.NewRequest(http.MethodGet, muxHTTPPath, nil) }
+	standard := func(ctrl rest.Controller) *pipeline.HTTP {
+		return newHTTPPipeline([]*rest.Module{{Path: muxHTTPPath, Get: ctrl}}, 0, pipelineDeps(trustedOrigins))
+	}
+	accessLogOf := func(lines [][]byte) map[string]any {
+		GinkgoHelper()
+		records := recordsOfType(lines, "access_log")
+		Expect(records).To(HaveLen(1))
+		return records[0]
+	}
+
+	It("records a response that completed, with its status, size and duration", func() {
+		var rec *httptest.ResponseRecorder
+		lines := captureLogLines(func() {
+			rec = serveRequest(standard(controllerFunc(func(*rest.Request) *rest.Response {
+				return &rest.Response{Code: http.StatusOK, Body: map[string]int{"id": 1}}
+			})), get())
+		})
+
+		record := accessLogOf(lines)
+		Expect(record).To(HaveKeyWithValue("status_code", float64(http.StatusOK)))
+		Expect(record).To(HaveKeyWithValue("outcome", string(pipeline.OutcomeCompleted)))
+		Expect(record).To(HaveKeyWithValue("bytes", float64(rec.Body.Len())))
+		Expect(record).To(HaveKey("duration_ms"))
+		Expect(record).To(HaveKeyWithValue("path", muxHTTPPath))
+	})
+
+	DescribeTable("records the status the client got, not the one the handler returned",
+		func(ctrl rest.Controller, status int, outcome pipeline.Outcome) {
+			lines := captureLogLines(func() { serveRequest(standard(ctrl), get()) })
+
+			record := accessLogOf(lines)
+			Expect(record).To(HaveKeyWithValue("status_code", float64(status)))
+			Expect(record).To(HaveKeyWithValue("outcome", string(outcome)))
+		},
+		Entry("a body that could not be encoded",
+			controllerFunc(func(*rest.Request) *rest.Response {
+				return &rest.Response{Code: http.StatusOK, Body: map[string]float64{"x": math.NaN()}}
+			}),
+			http.StatusInternalServerError, pipeline.OutcomeInternalError),
+		Entry("a handler that answered nil", nilController{}, http.StatusInternalServerError, pipeline.OutcomeInternalError),
+		Entry("a panic the recovery middleware caught", panickingController{}, http.StatusInternalServerError, pipeline.OutcomeCompleted),
+		Entry("a stream that failed before its first byte",
+			streaming(func(*rest.ResponseWriter) error { return errors.New("the source went away") }),
+			http.StatusInternalServerError, pipeline.OutcomeInternalError),
+	)
+
+	It("records a request the handler timeout answered as the 503 it got", func() {
+		blocked := &blockedController{release: make(chan struct{})}
+		DeferCleanup(func() { close(blocked.release) })
+		p := newHTTPPipeline([]*rest.Module{{Path: muxHTTPPath, Get: blocked}}, 20*time.Millisecond, pipelineDeps(trustedOrigins))
+
+		lines := captureLogLines(func() { serveRequest(p, get()) })
+
+		record := accessLogOf(lines)
+		Expect(record).To(HaveKeyWithValue("status_code", float64(http.StatusServiceUnavailable)))
+		Expect(record).To(HaveKeyWithValue("outcome", string(pipeline.OutcomeTimedOut)))
+	})
+
+	It("records a stream whose client went away as client_gone", func() {
+		ctrl := streaming(func(*rest.ResponseWriter) error { return context.Canceled })
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		lines := captureLogLines(func() {
+			Expect(func() { serveRequest(standard(ctrl), get().WithContext(ctx)) }).To(PanicWith(http.ErrAbortHandler))
+		})
+
+		Expect(accessLogOf(lines)).To(HaveKeyWithValue("outcome", string(pipeline.OutcomeClientGone)))
+	})
+
+	It("records a HEAD request with no body bytes", func() {
+		ctrl := controllerFunc(func(*rest.Request) *rest.Response {
+			return &rest.Response{Code: http.StatusOK, Body: map[string]int{"id": 1}}
+		})
+
+		lines := captureLogLines(func() {
+			serveRequest(standard(ctrl), httptest.NewRequest(http.MethodHead, muxHTTPPath, nil))
+		})
+
+		record := accessLogOf(lines)
+		Expect(record).To(HaveKeyWithValue("method", http.MethodHead))
+		Expect(record).To(HaveKeyWithValue("status_code", float64(http.StatusOK)))
+		Expect(record).To(HaveKeyWithValue("bytes", float64(0)))
 	})
 })

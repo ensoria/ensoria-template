@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"time"
 
@@ -60,6 +61,56 @@ var _ = Describe("newMux", func() {
 		// A plain GET is not a handshake: the channel answers it, rather than
 		// the mux saying nothing is there.
 		Expect(statusAt(mux, muxWSPath)).To(Equal(http.StatusBadRequest))
+	})
+
+	// Without the handler at "/", http.ServeMux answers a path nothing is at
+	// with a plain-text 404 that runs no middleware: no CORS header, so a
+	// browser reports a CORS error instead, and no access_log.
+	It("answers a path nothing is at through the pipeline, with the restkit 404 and its CORS headers", func() {
+		httpPipeline := newHTTPPipeline([]*rest.Module{{Path: muxHTTPPath, Get: okController{}}}, 0, pipelineDeps("https://a.example"))
+		mux, err := newMux(httpPipeline, muxRouter(nil))
+		Expect(err).NotTo(HaveOccurred())
+
+		req := httptest.NewRequest(http.MethodGet, "/nothing/here", nil)
+		req.Header.Set("Origin", "https://a.example")
+		rec := httptest.NewRecorder()
+		lines := captureLogLines(func() { mux.ServeHTTP(rec, req) })
+
+		Expect(rec.Code).To(Equal(http.StatusNotFound))
+		Expect(envelopeOf(rec)).To(Equal(restkit.NotFoundResponse().Body))
+		Expect(rec.Header().Get("Access-Control-Allow-Origin")).To(Equal("https://a.example"))
+		Expect(recordsOfType(lines, "access_log")).To(ConsistOf(SatisfyAll(
+			HaveKeyWithValue("path", "/nothing/here"),
+			HaveKeyWithValue("status_code", float64(http.StatusNotFound)),
+		)))
+	})
+
+	// "/" catches only what no other pattern does.
+	It("leaves the endpoints and the channels to themselves", func() {
+		httpPipeline := newHTTPPipeline([]*rest.Module{{Path: muxHTTPPath, Get: okController{}}}, 0, pipelineDeps("https://a.example"))
+		mux, err := newMux(httpPipeline, muxRouter(nil))
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(statusAt(mux, muxHTTPPath)).To(Equal(http.StatusOK))
+		Expect(statusAt(mux, muxWSPath)).To(Equal(http.StatusBadRequest))
+		Expect(statusAt(mux, "/")).To(Equal(http.StatusNotFound))
+	})
+
+	It("lets a module answer the root alone at \"/{$}\", leaving the other paths to the 404", func() {
+		httpPipeline := newHTTPPipeline([]*rest.Module{{Path: "/{$}", Get: okController{}}}, 0, pipelineDeps("https://a.example"))
+		mux, err := newMux(httpPipeline, muxRouter(nil))
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(statusAt(mux, "/")).To(Equal(http.StatusOK))
+		Expect(statusAt(mux, "/elsewhere")).To(Equal(http.StatusNotFound))
+	})
+
+	// "/" is the pattern the 404 is registered at; http.ServeMux refuses a
+	// second handler for it.
+	It("fails at startup when a module is registered at \"/\" itself", func() {
+		httpPipeline := newHTTPPipeline([]*rest.Module{{Path: "/", Get: okController{}}}, 0, pipelineDeps("https://a.example"))
+
+		Expect(func() { _, _ = newMux(httpPipeline, muxRouter(nil)) }).To(PanicWith(MatchError(ContainSubstring("conflicts"))))
 	})
 
 	// The router registers no channel at all when one fails, so ignoring the
@@ -205,6 +256,38 @@ var _ = Describe("newHTTPPipeline", func() {
 		Expect(rec.Code).To(Equal(http.StatusUnsupportedMediaType))
 		Expect(rec.Header().Get("Accept-Post")).To(Equal(rest.MediaTypeJSON))
 		Expect(envelopeOf(rec)).To(Equal(restkit.UnsupportedMediaTypeResponse().Body))
+	})
+
+	It("answers a method the endpoint does not answer with the restkit 405, saying in Allow what it does", func() {
+		p := newHTTPPipeline([]*rest.Module{{Path: muxHTTPPath, Get: okController{}}}, 0, pipelineDeps(trustedOrigins))
+
+		rec := serveThrough(p, http.MethodDelete, "", "", "")
+
+		Expect(rec.Code).To(Equal(http.StatusMethodNotAllowed))
+		Expect(rec.Header().Get("Allow")).To(Equal("GET, HEAD"))
+		Expect(envelopeOf(rec)).To(Equal(restkit.MethodNotAllowedResponse().Body))
+	})
+
+	// The GET endpoint answers HEAD with the same headers and no body; the
+	// endpoint itself has nothing to do for it.
+	It("answers HEAD at a GET endpoint as GET, without the body", func() {
+		endpoint := restkit.NewController(&restkit.Endpoint[restkit.NoBody, e2eBody]{
+			Success:  http.StatusOK,
+			Security: &restkit.SecuritySpec{Public: true},
+			Handle: func(*rest.Request, *restkit.NoBody) (*rest.Result[e2eBody], error) {
+				return rest.NewResult(&e2eBody{Name: "taro"}), nil
+			},
+		})
+		p := newHTTPPipeline([]*rest.Module{{Path: muxHTTPPath, Get: endpoint}}, 0, pipelineDeps(trustedOrigins))
+
+		get := serveThrough(p, http.MethodGet, "", "", "")
+		head := serveThrough(p, http.MethodHead, "", "", "")
+
+		Expect(get.Code).To(Equal(http.StatusOK))
+		Expect(head.Code).To(Equal(http.StatusOK))
+		Expect(head.Header().Get("Content-Type")).To(Equal(get.Header().Get("Content-Type")))
+		Expect(head.Header().Get("Content-Length")).To(Equal(strconv.Itoa(get.Body.Len())))
+		Expect(head.Body.Len()).To(BeZero())
 	})
 
 	It("leaves the dependencies it was given as they were", func() {

@@ -57,9 +57,22 @@ func NewHTTPApp(envVal *string) func(lc dikit.LC, shutdowner dikit.Shutdowner, h
 	}
 }
 
+// catchAllPattern is the http.ServeMux pattern that matches every path.
+const catchAllPattern = "/"
+
 // newMux puts the HTTP pipeline and the WebSocket channels on one mux. A mux of
 // its own rather than http.DefaultServeMux keeps the handlers isolated, so that
 // tests can run in parallel and one process can run several servers.
+//
+// A path neither an endpoint nor a channel is at is answered by the pipeline's
+// NotFoundHandler, registered at "/": through the global middlewares, as the
+// restkit 404, and in the access log. http.ServeMux answers a request with the
+// most specific pattern that matches it, so "/" takes only what nothing else
+// does. Without it the mux would answer with a plain-text 404 that runs no
+// middleware (no CORS header, so a browser reports a CORS error instead) and
+// leaves no record. A module registered at "/" itself takes every path and
+// conflicts with it, which http.ServeMux reports by panicking at startup; a
+// module meant to answer the root alone is registered at "/{$}".
 //
 // A channel configured in a way that can never work as written, such as an
 // allowed origin no browser would send, fails the WebSocket registration, and
@@ -69,6 +82,7 @@ func NewHTTPApp(envVal *string) func(lc dikit.LC, shutdowner dikit.Shutdowner, h
 func newMux(httpPipeline *pipeline.HTTP, wsRouter *wsrouter.Router) (*http.ServeMux, error) {
 	mux := http.NewServeMux()
 	httpPipeline.Register(mux)
+	mux.Handle(catchAllPattern, httpPipeline.NotFoundHandler())
 	if err := wsRouter.Register(mux); err != nil {
 		return nil, fmt.Errorf("registering the WebSocket channels: %w", err)
 	}
@@ -141,11 +155,13 @@ func createHTTPPipeline(
 // configuration registry.
 //
 // Every answer the pipeline gives on its own behalf is a restkit.ErrorEnvelope,
-// as every other error the application answers with is. Each is handed over as
-// the restkit constructor that builds it, never as a value: the pipeline calls
-// it for every request it answers, so that what the middlewares add to the
-// answer on its way back (CORS headers, a cookie to discard) stays on that
-// request's answer.
+// as every other error the application answers with is: the 404 of a path no
+// endpoint is at, the 405 of a method an endpoint does not answer (the pipeline
+// adds the Allow header), the 415, the timeout's 503 and the 500. Each is
+// handed over as the restkit constructor that builds it, never as a value: the
+// pipeline calls it for every request it answers, so that what the middlewares
+// add to the answer on its way back (CORS headers, a cookie to discard) stays
+// on that request's answer.
 //
 // The 500 is built by one constructor handed to both the recovery middleware
 // and the pipeline, so that a client reads the same answer whichever of the two
@@ -154,7 +170,9 @@ func createHTTPPipeline(
 // could not be encoded and a stream that failed before its first byte.
 //
 // Every failure the pipeline answers for itself is recorded by
-// logPipelineFailure, beside the panic_log the recovery middleware writes.
+// logPipelineFailure, beside the panic_log the recovery middleware writes, and
+// every request it answers by logServed, the access log, once the answer has
+// been written.
 //
 // deps is not modified: the 500 is put on a copy of it.
 //
@@ -174,7 +192,10 @@ func newHTTPPipeline(modules []*rest.Module, handlerTimeout time.Duration, deps 
 		TimeoutResponse:              restkit.TimeoutResponse,
 		InternalErrorResponse:        restkit.InternalErrorResponse,
 		UnsupportedMediaTypeResponse: restkit.UnsupportedMediaTypeResponse,
+		NotFoundResponse:             restkit.NotFoundResponse,
+		MethodNotAllowedResponse:     restkit.MethodNotAllowedResponse,
 		OnFailure:                    logPipelineFailure,
+		OnServed:                     logServed,
 	}
 }
 

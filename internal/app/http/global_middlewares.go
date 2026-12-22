@@ -58,10 +58,15 @@ type globalMiddleware struct {
 //
 // # Order
 //
-// The chain runs outside-in, so authentication sits last: logging, panic
-// recovery and CORS still apply to a request that is refused, and a CORS
-// preflight (which carries no credential) is answered before authentication is
-// considered.
+// The chain runs outside-in, so authentication sits last: panic recovery and
+// CORS still apply to a request that is refused, and a CORS preflight (which
+// carries no credential) is answered before authentication is considered.
+//
+// The access log is not in the chain. A middleware sees the response the chain
+// returned, before the pipeline writes it, and so would record a 200 for a body
+// that failed to encode, a stream cut short and a request answered by the
+// timeout; newHTTPPipeline hands logServed to the pipeline's OnServed instead,
+// which is told what the client was sent.
 //
 // The cross-origin check sits between CORS and authentication. Before
 // authentication, so a forged request is refused without the session store being
@@ -73,10 +78,6 @@ type globalMiddleware struct {
 // requests from origins this deployment does not claim. See middleware.CORS for
 // why the split is that way round.
 var globalMiddlewareChain = []globalMiddleware{
-	{
-		Name:  apidoc.MiddlewareLogging,
-		Build: func(*globalMiddlewareDeps) rest.Middleware { return mw.Logging(logIncomingRequest) },
-	},
 	{
 		Name: apidoc.MiddlewareRecovery,
 		Build: func(d *globalMiddlewareDeps) rest.Middleware {

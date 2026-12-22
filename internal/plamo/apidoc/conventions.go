@@ -86,7 +86,6 @@ const (
 const (
 	MiddlewareCSRF = apicontract.MiddlewareCSRF
 
-	MiddlewareLogging  = "logging"
 	MiddlewareRecovery = "recovery"
 	MiddlewareCORS     = "cors"
 	MiddlewareAuth     = "auth"

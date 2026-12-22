@@ -1,7 +1,8 @@
-// This file holds the records the global middlewares write, and those written
-// for the failures the pipeline answers for itself. They live beside the chain
-// that installs them rather than inside its declaration, so that the list a
-// project edits stays a list.
+// This file holds the records the HTTP pipeline writes: the access log of every
+// request it answered, the panics the recovery middleware catches, and the
+// failures the pipeline answers for itself. They live beside the chain and the
+// pipeline that install them rather than inside their declarations, so that the
+// list a project edits stays a list.
 //
 // Every record carries a stable "type", which is what an alert condition
 // matches on; the values are listed in the README's alerting section.
@@ -50,15 +51,22 @@ const (
 	LogTypePipelineFailure = "pipeline_failure_log"
 )
 
-// logTypePanic is the type of every panic record. It stays out of the exported
-// constants above, as access_log does, until the log types are reviewed as a
-// whole.
-const logTypePanic = "panic_log"
+// logTypePanic is the type of every panic record, and logTypeAccess that of the
+// access log. They stay out of the exported constants above until the log types
+// are reviewed as a whole.
+const (
+	logTypePanic  = "panic_log"
+	logTypeAccess = "access_log"
+)
 
 // Keys of the fields the access, panic and failure records share.
+//
+// The request is identified by its path, never by its URL: a query string can
+// carry what must not reach a log (a password reset token, an OAuth code, an API
+// key), and a failure can be provoked on purpose with a crafted one.
 const (
 	keyMethod     = "method"
-	keyURL        = "url"
+	keyPath       = "path"
 	keyRemoteAddr = "remote_addr"
 	keyOutcome    = "outcome"
 	keyError      = "error"
@@ -66,8 +74,18 @@ const (
 	keyType       = "type"
 )
 
-// Messages of the panic and failure records.
+// Keys only the access log carries. duration_ms is the key, and the unit, the
+// gRPC access log already uses, so that one search reads both.
 const (
+	keyStatusCode = "status_code"
+	keyDurationMS = "duration_ms"
+	keyBytes      = "bytes"
+	keyUserAgent  = "user_agent"
+)
+
+// Messages of the access, panic and failure records.
+const (
+	accessMessage             = "HTTP Request"
 	panicMessage              = "Panic Recovered"
 	nilResponseMessage        = "Handler returned no response"
 	streamFailedMessage       = "Streaming response failed"
@@ -76,14 +94,36 @@ const (
 	pipelineFailureMessage    = "Request failed"
 )
 
-func logIncomingRequest(req *rest.Request, res *rest.Response) {
-	loggear.Info("HTTP Request",
-		slog.String(keyMethod, req.Method()),
-		slog.String("path", req.Path()),
-		slog.Int("status_code", res.Code),
-		slog.String(keyRemoteAddr, req.RemoteAddr()),
-		slog.String("user_agent", req.UserAgent()),
-		slog.String(keyType, "access_log"),
+// logServed writes the access_log of a request the pipeline answered. It is the
+// pipeline's OnServed, so it records what the client was sent rather than what
+// the handler returned: the 500 that replaced a body that could not be encoded,
+// the timeout's 503, a stream cut short, the 404 of a path nothing is served at.
+//
+// ⚠ status_code is the status sent. A streamed response that failed after its
+// first byte keeps the status it started with, 200 most often, since that is
+// what the client received before the connection was cut; outcome is what says
+// it did not complete. A count of failed requests reads outcome, not
+// status_code alone.
+//
+// Every access_log is INFO, whatever the outcome. A failure has its own ERROR
+// record (panic_log, stream_failed_log and the others), and raising this one as
+// well would fire every failure's alert twice.
+//
+// The request is the copy the pipeline made before the chain ran, so the
+// record says what the client sent, not what a middleware rewrote. Its body is
+// never read here.
+func logServed(s *pipeline.Served) {
+	r := s.Request
+	loggear.Info(accessMessage,
+		slog.String(keyMethod, r.Method),
+		slog.String(keyPath, r.URL.Path),
+		slog.Int(keyStatusCode, s.Status),
+		slog.String(keyOutcome, string(s.Outcome)),
+		slog.Int64(keyDurationMS, s.Duration.Milliseconds()),
+		slog.Int64(keyBytes, s.Bytes),
+		slog.String(keyRemoteAddr, r.RemoteAddr),
+		slog.String(keyUserAgent, r.UserAgent()),
+		slog.String(keyType, logTypeAccess),
 	)
 }
 
@@ -204,7 +244,7 @@ func requestArgs(r *rest.Request) []any {
 	}
 	return []any{
 		slog.String(keyMethod, r.Method()),
-		slog.String(keyURL, r.URLStr()),
+		slog.String(keyPath, r.Path()),
 		slog.String(keyRemoteAddr, r.RemoteAddr()),
 	}
 }

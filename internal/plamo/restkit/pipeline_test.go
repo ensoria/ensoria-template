@@ -51,3 +51,41 @@ var _ = Describe("UnsupportedMediaTypeResponse", func() {
 		Expect(res.ReplaceHeaders).To(BeEmpty())
 	})
 })
+
+var _ = Describe("NotFoundResponse", func() {
+	It("answers 404 with the shared error envelope", func() {
+		res := restkit.NotFoundResponse()
+
+		Expect(res.Code).To(Equal(http.StatusNotFound))
+		Expect(res.Body).To(Equal(&restkit.ErrorEnvelope{Error: restkit.ErrorDetail{
+			Code:    restkit.NotFoundCode,
+			Message: "no endpoint is served at this path",
+		}}))
+	})
+
+	// The middlewares add to what it returns on the way back, so a value
+	// shared between calls would carry one request's headers to the next.
+	It("builds a new response for each call", func() {
+		Expect(restkit.NotFoundResponse()).NotTo(BeIdenticalTo(restkit.NotFoundResponse()))
+	})
+})
+
+var _ = Describe("MethodNotAllowedResponse", func() {
+	It("answers 405 with the shared error envelope", func() {
+		res := restkit.MethodNotAllowedResponse()
+
+		Expect(res.Code).To(Equal(http.StatusMethodNotAllowed))
+		Expect(res.Body).To(Equal(&restkit.ErrorEnvelope{Error: restkit.ErrorDetail{
+			Code:    restkit.MethodNotAllowedCode,
+			Message: "the endpoint at this path does not answer this method",
+		}}))
+	})
+
+	// The pipeline sets Allow itself, from the module it alone knows.
+	It("carries no headers of its own", func() {
+		res := restkit.MethodNotAllowedResponse()
+
+		Expect(res.AddHeaders).To(BeEmpty())
+		Expect(res.ReplaceHeaders).To(BeEmpty())
+	})
+})
