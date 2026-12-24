@@ -3,6 +3,7 @@ package http
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -105,13 +106,25 @@ var _ = Describe("newMux", func() {
 		Expect(statusAt(mux, "/elsewhere")).To(Equal(http.StatusNotFound))
 	})
 
-	// "/" is the pattern the 404 is registered at; http.ServeMux refuses a
-	// second handler for it.
-	It("fails at startup when a module is registered at \"/\" itself", func() {
-		httpPipeline := newHTTPPipeline([]*rest.Module{{Path: "/", Get: okController{}}}, 0, pipelineDeps("https://a.example"))
+	// "/" is the pattern the 404 is registered at, and http.ServeMux refuses a
+	// second handler for the requests it matches. The refusal comes back as an
+	// error saying how to register the module, rather than as ServeMux's panic,
+	// which names two patterns and no remedy.
+	DescribeTable("fails, saying how to register it instead, when a module takes every path",
+		func(path string) {
+			httpPipeline := newHTTPPipeline([]*rest.Module{{Path: path, Get: okController{}}}, 0, pipelineDeps("https://a.example"))
 
-		Expect(func() { _, _ = newMux(httpPipeline, muxRouter(nil)) }).To(PanicWith(MatchError(ContainSubstring("conflicts"))))
-	})
+			mux, err := newMux(httpPipeline, muxRouter(nil))
+
+			Expect(mux).To(BeNil())
+			Expect(err).To(MatchError(ContainSubstring(`register it at "/{$}"`)))
+			Expect(err).To(MatchError(ContainSubstring("remove the 404 from newMux")))
+			// ServeMux's own account stays at the end, naming the module's pattern.
+			Expect(err).To(MatchError(ContainSubstring(fmt.Sprintf("conflicts with pattern %q", path))))
+		},
+		Entry("at the root", "/"),
+		Entry("at a wildcard for the rest of the path", "/{path...}"),
+	)
 
 	// The router registers no channel at all when one fails, so ignoring the
 	// failure would leave every channel answering 404, with nothing said at
@@ -219,8 +232,7 @@ var _ = Describe("newHTTPPipeline", func() {
 		Expect(envelopeOf(rec)).To(Equal(internalError))
 	})
 
-	// This 500 comes from the pipeline rather than the recovery middleware,
-	// and has to read the same.
+	// A failure other than a panic is answered with the same 500.
 	It("answers a handler that returned nil with the same 500", func() {
 		p := newHTTPPipeline([]*rest.Module{{Path: muxHTTPPath, Get: nilController{}}}, 0, pipelineDeps(trustedOrigins))
 
@@ -288,14 +300,6 @@ var _ = Describe("newHTTPPipeline", func() {
 		Expect(head.Header().Get("Content-Type")).To(Equal(get.Header().Get("Content-Type")))
 		Expect(head.Header().Get("Content-Length")).To(Equal(strconv.Itoa(get.Body.Len())))
 		Expect(head.Body.Len()).To(BeZero())
-	})
-
-	It("leaves the dependencies it was given as they were", func() {
-		deps := pipelineDeps(trustedOrigins)
-
-		newHTTPPipeline(nil, 0, deps)
-
-		Expect(deps.panicResponse).To(BeNil())
 	})
 
 	// The 415 travels back out through CORS, which adds the caller's origin

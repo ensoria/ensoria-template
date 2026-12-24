@@ -267,7 +267,7 @@ func errorResponse(err error) *rest.Response {
 //
 // It is exported so that every 500 this application answers reads the same,
 // whichever part of it gave up. Each call builds a new response, so the
-// function itself is what the pipeline and the recovery middleware are given.
+// function itself is what the pipeline is given.
 func InternalErrorResponse() *rest.Response {
 	return &rest.Response{
 		Code: http.StatusInternalServerError,

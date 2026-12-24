@@ -115,10 +115,9 @@ func serveSessions(cfg *appconfig.Auth, store sessionkit.Store, allowOrigin stri
 			})},
 		},
 		GlobalMiddlewares: globalMiddlewares(&globalMiddlewareDeps{
-			cors:          &appconfig.CORS{AllowOriginVal: allowOrigin, AllowCredentialsVal: allowOrigin != ""},
-			crossOrigin:   crossOrigin,
-			verifier:      verifier,
-			panicResponse: restkit.InternalErrorResponse,
+			cors:        &appconfig.CORS{AllowOriginVal: allowOrigin, AllowCredentialsVal: allowOrigin != ""},
+			crossOrigin: crossOrigin,
+			verifier:    verifier,
 		}),
 	}
 	mux := http.NewServeMux()

@@ -1,8 +1,7 @@
 // This file holds the records the HTTP pipeline writes: the access log of every
-// request it answered, the panics the recovery middleware catches, and the
-// failures the pipeline answers for itself. They live beside the chain and the
-// pipeline that install them rather than inside their declarations, so that the
-// list a project edits stays a list.
+// request it answered, and the failures it answered for itself, panics
+// included. They live apart from newHTTPPipeline, which installs them, so that
+// what the pipeline is given stays readable at a glance.
 //
 // Every record carries a stable "type", which is what an alert condition
 // matches on; the values are listed in the README's alerting section.
@@ -20,8 +19,8 @@ import (
 )
 
 // Types of the records written for the failures the pipeline answers for
-// itself (see logPipelineFailure). A panic among them is a panic_log, as one
-// the recovery middleware catches is.
+// itself (see logPipelineFailure). A failure that carries a panic is a
+// panic_log instead, whatever its kind.
 //
 // They are constants for the reason the other log types are: a log platform is
 // given a search and an alert condition that has to survive a change of
@@ -137,30 +136,6 @@ func logServed(s *pipeline.Served) {
 // panic alert matches on.
 const panicViolationGroup = "contract_violation"
 
-// logPanicDetails records a panic the recovery middleware caught. It is the
-// only account of a request that failed for a reason nobody anticipated, so it
-// carries what identifies the defect — the value, its type, the stack — and the
-// least that identifies where it came from: the endpoint and the caller's
-// address, which is what makes it possible to see what else that caller sent.
-//
-// It deliberately leaves out the client's user agent. A panic is a defect in
-// this server, and which browser asked does not help say which defect it is;
-// the access log written for the same request carries it for the cases where
-// the client population is the question.
-//
-// The recovery middleware answers with the 500, which the record says as
-// pipeline.OutcomeInternalError, the value the pipeline's own panic records
-// carry for the same answer.
-func logPanicDetails(r *rest.Request, panicValue interface{}, stackTrace []byte) {
-	logPanic(&pipeline.Failure{
-		Kind:       pipeline.FailureChainPanic,
-		Request:    r,
-		PanicValue: panicValue,
-		Stack:      stackTrace,
-		Outcome:    pipeline.OutcomeInternalError,
-	})
-}
-
 // logPipelineFailure records a failure the pipeline answered for itself. It is
 // the pipeline's OnFailure.
 //
@@ -196,6 +171,17 @@ func logPipelineFailure(f *pipeline.Failure) {
 }
 
 // logPanic writes the panic_log for f, a failure that carries a panic.
+//
+// It is the only account of a request that failed for a reason nobody
+// anticipated, so it carries what identifies the defect — the value, its type,
+// the stack — and the least that identifies where it came from: the endpoint
+// and the caller's address, which is what makes it possible to see what else
+// that caller sent.
+//
+// It deliberately leaves out the client's user agent. A panic is a defect in
+// this server, and which browser asked does not help say which defect it is;
+// the access log written for the same request carries it for the cases where
+// the client population is the question.
 func logPanic(f *pipeline.Failure) {
 	args := append(requestArgs(f.Request),
 		slog.Any("panic_value", f.PanicValue),

@@ -149,9 +149,9 @@ func checkDeclaredStatus(r *rest.Request, status int, success int, responses []R
 	if isDeclaredStatus(status, success, responses) {
 		return
 	}
-	// One value, both branches. Strict mode panics with it and the recovery
-	// middleware expands its fields into the panic record; outside strict mode
-	// the same fields become the drift record here.
+	// One value, both branches. Strict mode panics with it and the panic record
+	// expands its fields; outside strict mode the same fields become the drift
+	// record here.
 	drift := &DeclarationDrift{Method: r.Method(), Path: r.Path(), Status: status}
 	if strictDeclarations.Load() {
 		panic(drift)

@@ -86,9 +86,8 @@ const (
 const (
 	MiddlewareCSRF = apicontract.MiddlewareCSRF
 
-	MiddlewareRecovery = "recovery"
-	MiddlewareCORS     = "cors"
-	MiddlewareAuth     = "auth"
+	MiddlewareCORS = "cors"
+	MiddlewareAuth = "auth"
 )
 
 // CORS は CONVENTIONS の CORS 規約(config の文字列表現をそのまま持つ)。

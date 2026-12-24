@@ -15,7 +15,6 @@ import (
 	"github.com/ensoria/ensoria-template/internal/plamo/apidoc"
 	"github.com/ensoria/ensoria-template/internal/plamo/authkit"
 	"github.com/ensoria/ensoria-template/internal/plamo/initiator"
-	"github.com/ensoria/rest/pkg/mw"
 	"github.com/ensoria/rest/pkg/rest"
 )
 
@@ -28,9 +27,6 @@ type globalMiddlewareDeps struct {
 	verifier    authkit.Verifier
 	scopes      authkit.ScopeExpander
 	claims      *initiator.ClaimSet
-	// panicResponse builds the recovery middleware's answer to a panic, a new
-	// one for each.
-	panicResponse func() *rest.Response
 }
 
 // globalMiddleware is one link of the chain: the name it is known by outside
@@ -58,9 +54,19 @@ type globalMiddleware struct {
 //
 // # Order
 //
-// The chain runs outside-in, so authentication sits last: panic recovery and
-// CORS still apply to a request that is refused, and a CORS preflight (which
-// carries no credential) is answered before authentication is considered.
+// The chain runs outside-in, so authentication sits last: CORS still applies
+// to a request that is refused, and a CORS preflight (which carries no
+// credential) is answered before authentication is considered.
+//
+// No middleware recovers panics. The pipeline recovers every panic, in the
+// chain or outside it, answers with the 500 and hands the panic to
+// logPipelineFailure with what the client actually received. A middleware
+// catching the chain's panics first would record them without knowing that,
+// a 500 even when the timeout answer had already been sent, and would hand
+// the pipeline its 500 as an ordinary response, which the access log would
+// then record as delivered rather than as a failure. The pipeline's 500 does
+// not come back through the chain, so it carries no CORS header, and a
+// cross-origin page sees a network error rather than the status.
 //
 // The access log is not in the chain. A middleware sees the response the chain
 // returned, before the pipeline writes it, and so would record a 200 for a body
@@ -78,12 +84,6 @@ type globalMiddleware struct {
 // requests from origins this deployment does not claim. See middleware.CORS for
 // why the split is that way round.
 var globalMiddlewareChain = []globalMiddleware{
-	{
-		Name: apidoc.MiddlewareRecovery,
-		Build: func(d *globalMiddlewareDeps) rest.Middleware {
-			return mw.RecoveryWithLogger(d.panicResponse, logPanicDetails)
-		},
-	},
 	{
 		Name:  apidoc.MiddlewareCORS,
 		Build: func(d *globalMiddlewareDeps) rest.Middleware { return middleware.CORS(d.cors) },

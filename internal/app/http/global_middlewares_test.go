@@ -9,7 +9,6 @@ import (
 	"github.com/ensoria/config/pkg/appconfig"
 	"github.com/ensoria/ensoria-template/internal/plamo/apidoc"
 	"github.com/ensoria/ensoria-template/internal/plamo/authkit"
-	"github.com/ensoria/ensoria-template/internal/plamo/restkit"
 	"github.com/ensoria/rest/pkg/rest"
 )
 
@@ -23,10 +22,9 @@ import (
 // test. Everything else is the same for every spec here.
 func chainDeps(verifier authkit.Verifier) *globalMiddlewareDeps {
 	return &globalMiddlewareDeps{
-		cors:          &appconfig.CORS{AllowOriginVal: "*"},
-		crossOrigin:   http.NewCrossOriginProtection(),
-		verifier:      verifier,
-		panicResponse: restkit.InternalErrorResponse,
+		cors:        &appconfig.CORS{AllowOriginVal: "*"},
+		crossOrigin: http.NewCrossOriginProtection(),
+		verifier:    verifier,
 	}
 }
 

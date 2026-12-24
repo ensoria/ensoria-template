@@ -52,17 +52,23 @@ func serveRequest(p *pipeline.HTTP, req *http.Request) *httptest.ResponseRecorde
 	return rec
 }
 
-// A panic reaches this function through middleware that knows nothing about
+// A panic reaches the record through the pipeline, which knows nothing about
 // declarations or authorization, so whatever the panic value can say about
 // itself is all the record can say. Expanding it here is what turns a stack
 // trace of generic controller frames into a record naming the endpoint.
-var _ = Describe("logPanicDetails", func() {
+var _ = Describe("logPipelineFailure for a panic in the chain", func() {
 	drift := &restkit.DeclarationDrift{
 		Method: http.MethodPost, Path: "/things", Status: http.StatusAccepted,
 	}
+	logChainPanic := func(value any) {
+		logPipelineFailure(&pipeline.Failure{
+			Kind: pipeline.FailureChainPanic, Request: request(), PanicValue: value,
+			Stack: []byte("stack"), Outcome: pipeline.OutcomeInternalError,
+		})
+	}
 
 	It("expands the fields of a contract violation the panic carried", func() {
-		lines := captureLogLines(func() { logPanicDetails(request(), drift, []byte("stack")) })
+		lines := captureLogLines(func() { logChainPanic(drift) })
 
 		Expect(lines).To(HaveLen(1))
 		Expect(decodeRecord(lines[0])).To(HaveKeyWithValue(panicViolationGroup, map[string]any{
@@ -77,7 +83,7 @@ var _ = Describe("logPanicDetails", func() {
 	// contribute no type at any level, and decoding first would collapse a
 	// duplicate key and hide it.
 	It("writes one type, and it is the one the caller chose", func() {
-		lines := captureLogLines(func() { logPanicDetails(request(), drift, []byte("stack")) })
+		lines := captureLogLines(func() { logChainPanic(drift) })
 
 		Expect(bytes.Count(lines[0], []byte(`"type":`))).To(Equal(1))
 		Expect(decodeRecord(lines[0])).To(HaveKeyWithValue("type", "panic_log"))
@@ -87,23 +93,15 @@ var _ = Describe("logPanicDetails", func() {
 	// request was made against — a group keeps the two apart instead of leaving
 	// one "method" to overwrite the other.
 	It("leaves the record's own fields describing the request", func() {
-		lines := captureLogLines(func() { logPanicDetails(request(), drift, []byte("stack")) })
+		lines := captureLogLines(func() { logChainPanic(drift) })
 
 		record := decodeRecord(lines[0])
 		Expect(record).To(HaveKeyWithValue("method", http.MethodGet))
 		Expect(record[panicViolationGroup]).To(HaveKeyWithValue("method", http.MethodPost))
 	})
 
-	// The pipeline's own panic records say what the client got, and a search
-	// for it must not depend on which of the two caught the panic.
-	It("says the client was answered with the 500", func() {
-		lines := captureLogLines(func() { logPanicDetails(request(), "boom", []byte("stack")) })
-
-		Expect(decodeRecord(lines[0])).To(HaveKeyWithValue("outcome", string(pipeline.OutcomeInternalError)))
-	})
-
 	It("keeps the record it always wrote for a panic that is not a violation", func() {
-		lines := captureLogLines(func() { logPanicDetails(request(), "boom", []byte("stack")) })
+		lines := captureLogLines(func() { logChainPanic("boom") })
 
 		record := decodeRecord(lines[0])
 		Expect(record).To(HaveKeyWithValue("type", "panic_log"))
@@ -266,9 +264,8 @@ var _ = Describe("logPipelineFailure", func() {
 	})
 })
 
-// The records as the application writes them: through the pipeline, with the
-// chain newHTTPPipeline builds unless a spec needs it without the recovery
-// middleware.
+// The records as the application writes them: through the pipeline
+// newHTTPPipeline builds.
 var _ = Describe("logPipelineFailure through the pipeline", func() {
 	const trustedOrigins = "https://a.example"
 
@@ -277,15 +274,28 @@ var _ = Describe("logPipelineFailure through the pipeline", func() {
 		return newHTTPPipeline([]*rest.Module{{Path: muxHTTPPath, Get: ctrl}}, 0, pipelineDeps(trustedOrigins))
 	}
 
+	// The panic_log and the access_log of one request say the same outcome:
+	// the pipeline, which recovers the panic, is also what knows what the
+	// client received. A middleware recovering it would have recorded a 500
+	// in every case below.
+	It("records a panic in the chain once, as the 500 the client got, in both records", func() {
+		var rec *httptest.ResponseRecorder
+		lines := captureLogLines(func() { rec = serveRequest(standard(panickingController{}), get()) })
+
+		Expect(rec.Code).To(Equal(http.StatusInternalServerError))
+		Expect(recordsOfType(lines, "panic_log")).To(ConsistOf(HaveKeyWithValue("outcome", string(pipeline.OutcomeInternalError))))
+		Expect(recordsOfType(lines, "access_log")).To(ConsistOf(SatisfyAll(
+			HaveKeyWithValue("status_code", float64(http.StatusInternalServerError)),
+			HaveKeyWithValue("outcome", string(pipeline.OutcomeInternalError)),
+		)))
+	})
+
 	// Before the pipeline recovered it, a panic on the timeout's goroutine
 	// with no recovery middleware in the chain was swallowed without a word.
-	It("records a panic no recovery middleware caught, contract violation included, with the timeout on", func() {
+	It("records a panic in the chain, contract violation included, with the timeout on", func() {
 		drift := &restkit.DeclarationDrift{Method: http.MethodGet, Path: muxHTTPPath, Status: http.StatusAccepted}
-		p := &pipeline.HTTP{
-			Timeout:   time.Second,
-			OnFailure: logPipelineFailure,
-			Modules:   []*rest.Module{{Path: muxHTTPPath, Get: controllerFunc(func(*rest.Request) *rest.Response { panic(drift) })}},
-		}
+		ctrl := controllerFunc(func(*rest.Request) *rest.Response { panic(drift) })
+		p := newHTTPPipeline([]*rest.Module{{Path: muxHTTPPath, Get: ctrl}}, time.Second, pipelineDeps(trustedOrigins))
 
 		var rec *httptest.ResponseRecorder
 		lines := captureLogLines(func() { rec = serveRequest(p, get()) })
@@ -297,19 +307,17 @@ var _ = Describe("logPipelineFailure through the pipeline", func() {
 		Expect(records[0]).To(HaveKey(panicViolationGroup))
 	})
 
-	It("records a panic after the timeout answer was sent as timed_out", func() {
+	It("records a panic after the timeout answer was sent as timed_out, in both records", func() {
 		release := make(chan struct{})
 		reported := make(chan struct{})
-		p := &pipeline.HTTP{
-			Timeout: 20 * time.Millisecond,
-			OnFailure: func(f *pipeline.Failure) {
-				logPipelineFailure(f)
-				close(reported)
-			},
-			Modules: []*rest.Module{{Path: muxHTTPPath, Get: controllerFunc(func(*rest.Request) *rest.Response {
-				<-release
-				panic("late")
-			})}},
+		ctrl := controllerFunc(func(*rest.Request) *rest.Response {
+			<-release
+			panic("late")
+		})
+		p := newHTTPPipeline([]*rest.Module{{Path: muxHTTPPath, Get: ctrl}}, 20*time.Millisecond, pipelineDeps(trustedOrigins))
+		p.OnFailure = func(f *pipeline.Failure) {
+			logPipelineFailure(f)
+			close(reported)
 		}
 
 		var rec *httptest.ResponseRecorder
@@ -321,18 +329,25 @@ var _ = Describe("logPipelineFailure through the pipeline", func() {
 
 		Expect(rec.Code).To(Equal(http.StatusServiceUnavailable))
 		Expect(recordsOfType(lines, "panic_log")).To(ConsistOf(HaveKeyWithValue("outcome", string(pipeline.OutcomeTimedOut))))
+		Expect(recordsOfType(lines, "access_log")).To(ConsistOf(HaveKeyWithValue("outcome", string(pipeline.OutcomeTimedOut))))
 	})
 
-	It("records a panic the recovery middleware caught once, as the 500 it answered", func() {
-		var rec *httptest.ResponseRecorder
-		lines := captureLogLines(func() { rec = serveRequest(standard(panickingController{}), get()) })
+	// A failure keeps the outcome OnFailure was told, whatever the client did,
+	// so the access log says internal_error too. A recovery middleware's 500
+	// was an ordinary response, which the access log called client_gone while
+	// the panic_log called it internal_error.
+	It("records a panic after the client went away the same way in both records", func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
 
-		Expect(rec.Code).To(Equal(http.StatusInternalServerError))
+		lines := captureLogLines(func() { serveRequest(standard(panickingController{}), get().WithContext(ctx)) })
+
 		Expect(recordsOfType(lines, "panic_log")).To(ConsistOf(HaveKeyWithValue("outcome", string(pipeline.OutcomeInternalError))))
+		Expect(recordsOfType(lines, "access_log")).To(ConsistOf(HaveKeyWithValue("outcome", string(pipeline.OutcomeInternalError))))
 	})
 
-	// A streamed body is written after the chain has returned, so the
-	// recovery middleware is no longer around to catch its panic.
+	// A streamed body is written after the chain has returned; the pipeline
+	// catches its panic while writing it.
 	It("records a stream panic before the first byte as a panic_log, answered with the 500", func() {
 		ctrl := streaming(func(*rest.ResponseWriter) error { panic("mid-stream") })
 
@@ -515,7 +530,7 @@ var _ = Describe("the access log through the pipeline", func() {
 			}),
 			http.StatusInternalServerError, pipeline.OutcomeInternalError),
 		Entry("a handler that answered nil", nilController{}, http.StatusInternalServerError, pipeline.OutcomeInternalError),
-		Entry("a panic the recovery middleware caught", panickingController{}, http.StatusInternalServerError, pipeline.OutcomeCompleted),
+		Entry("a panic in the chain", panickingController{}, http.StatusInternalServerError, pipeline.OutcomeInternalError),
 		Entry("a stream that failed before its first byte",
 			streaming(func(*rest.ResponseWriter) error { return errors.New("the source went away") }),
 			http.StatusInternalServerError, pipeline.OutcomeInternalError),

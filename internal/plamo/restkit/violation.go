@@ -28,7 +28,7 @@ type ContractViolation interface {
 	// It must not return a "type" field. The record's type belongs to whoever
 	// writes the record, because the same violation is written under different
 	// types depending on where it surfaced — LogTypeDeclarationDrift when
-	// restkit logs it, "panic_log" when the recovery middleware does. A value
+	// restkit logs it, "panic_log" when the panic it raised is logged. A value
 	// that carried its own would put the same key in one JSON record twice, and
 	// an alert condition matching on it would have no way to say which of the
 	// two occurrences it meant.

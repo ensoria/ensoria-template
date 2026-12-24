@@ -60,6 +60,15 @@ func NewHTTPApp(envVal *string) func(lc dikit.LC, shutdowner dikit.Shutdowner, h
 // catchAllPattern is the http.ServeMux pattern that matches every path.
 const catchAllPattern = "/"
 
+// catchAllTakenFormat is the startup error for a module registered at a pattern
+// that takes every path, such as "/" or "/{name...}". What it wraps is the
+// conflict http.ServeMux reported, which names both patterns and where each was
+// registered.
+const catchAllTakenFormat = "an HTTP module is registered at a pattern that takes every path, " +
+	"where newMux registers the 404 for paths no endpoint matches: " +
+	`register it at "/{$}" to answer the root path alone, ` +
+	"or remove the 404 from newMux if the module is meant to answer every path nothing else does: %w"
+
 // newMux puts the HTTP pipeline and the WebSocket channels on one mux. A mux of
 // its own rather than http.DefaultServeMux keeps the handlers isolated, so that
 // tests can run in parallel and one process can run several servers.
@@ -70,9 +79,10 @@ const catchAllPattern = "/"
 // most specific pattern that matches it, so "/" takes only what nothing else
 // does. Without it the mux would answer with a plain-text 404 that runs no
 // middleware (no CORS header, so a browser reports a CORS error instead) and
-// leaves no record. A module registered at "/" itself takes every path and
-// conflicts with it, which http.ServeMux reports by panicking at startup; a
-// module meant to answer the root alone is registered at "/{$}".
+// leaves no record. A module registered at "/" itself, or at "/{name...}",
+// which matches the same requests, takes every path and conflicts with it:
+// newMux then fails, saying that a module meant to answer the root alone is
+// registered at "/{$}".
 //
 // A channel configured in a way that can never work as written, such as an
 // allowed origin no browser would send, fails the WebSocket registration, and
@@ -82,11 +92,37 @@ const catchAllPattern = "/"
 func newMux(httpPipeline *pipeline.HTTP, wsRouter *wsrouter.Router) (*http.ServeMux, error) {
 	mux := http.NewServeMux()
 	httpPipeline.Register(mux)
-	mux.Handle(catchAllPattern, httpPipeline.NotFoundHandler())
+	if err := handleCatchAll(mux, httpPipeline.NotFoundHandler()); err != nil {
+		return nil, err
+	}
 	if err := wsRouter.Register(mux); err != nil {
 		return nil, fmt.Errorf("registering the WebSocket channels: %w", err)
 	}
 	return mux, nil
+}
+
+// handleCatchAll registers h at catchAllPattern.
+//
+// http.ServeMux reports a pattern that conflicts with one already registered by
+// panicking. Only the modules' patterns are registered before this one, so a
+// conflict means a module took every path. It is returned as an error that
+// says so, as every other startup failure in this package is, rather than as a
+// panic that names no remedy. The pattern is valid and h is never nil, so a
+// conflict is the only panic Handle can raise here.
+func handleCatchAll(mux *http.ServeMux, h http.Handler) (err error) {
+	defer func() {
+		rec := recover()
+		if rec == nil {
+			return
+		}
+		cause, ok := rec.(error)
+		if !ok {
+			cause = fmt.Errorf("%v", rec)
+		}
+		err = fmt.Errorf(catchAllTakenFormat, cause)
+	}()
+	mux.Handle(catchAllPattern, h)
+	return nil
 }
 
 func CreateHTTPPipeline(envVal *string) func(
@@ -163,18 +199,14 @@ func createHTTPPipeline(
 // add to the answer on its way back (CORS headers, a cookie to discard) stays
 // on that request's answer.
 //
-// The 500 is built by one constructor handed to both the recovery middleware
-// and the pipeline, so that a client reads the same answer whichever of the two
-// caught the failure: the middleware catches a panic in the chain, and the
-// pipeline a panic outside it, a handler that answered nil, a response that
-// could not be encoded and a stream that failed before its first byte.
+// The pipeline answers with the 500 for every failure it catches: a panic, in
+// the chain or outside it, a handler that answered nil, a response that could
+// not be encoded and a stream that failed before its first byte. No middleware
+// recovers panics; see globalMiddlewareChain for why.
 //
 // Every failure the pipeline answers for itself is recorded by
-// logPipelineFailure, beside the panic_log the recovery middleware writes, and
-// every request it answers by logServed, the access log, once the answer has
-// been written.
-//
-// deps is not modified: the 500 is put on a copy of it.
+// logPipelineFailure, and every request it answers by logServed, the access
+// log, once the answer has been written.
 //
 // handlerTimeout bounds computing the response (Layer 2; the connection-level
 // timeouts are the http.Server's), and 0 turns it off. A streamed body is
@@ -182,12 +214,9 @@ func createHTTPPipeline(
 // short, but the request's context keeps its deadline while the body is
 // written: a stream that stops when r.Context() is done ends at the timeout.
 func newHTTPPipeline(modules []*rest.Module, handlerTimeout time.Duration, deps *globalMiddlewareDeps) *pipeline.HTTP {
-	chainDeps := *deps
-	chainDeps.panicResponse = restkit.InternalErrorResponse
-
 	return &pipeline.HTTP{
 		Modules:                      modules,
-		GlobalMiddlewares:            globalMiddlewares(&chainDeps),
+		GlobalMiddlewares:            globalMiddlewares(deps),
 		Timeout:                      handlerTimeout,
 		TimeoutResponse:              restkit.TimeoutResponse,
 		InternalErrorResponse:        restkit.InternalErrorResponse,
