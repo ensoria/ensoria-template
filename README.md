@@ -202,7 +202,7 @@ noise, and a WARN that suddenly fires a thousand times is an incident.**
 | `ws_credential_invalid_log` | INFO | A WebSocket connection was closed with 4401: its credential no longer holds | No |
 | `ws_connection_forbidden_log` | INFO | A WebSocket connection was closed with 4403: its caller no longer meets the channel's conditions | No |
 | `initiator_claim_dropped_log` | INFO | A claim arrived that this application does not carry, and was dropped (once per name) | No |
-| `access_log` | INFO | One request was served | No |
+| `access_log` | INFO | One request the HTTP pipeline answered, with what the client was sent | No |
 
 Several of these deserve a word about why they sit where they do.
 
@@ -256,7 +256,9 @@ a count.
 An API key store that cannot be reached — the built-in one in Redis or a
 database (`AUTH_KEYSTORE`), or a `KeyStore` of your own — has no record of its
 own on the HTTP side: a request presenting a key is answered with a 503 and
-nothing else is logged. Watch `access_log` for `status_code` 503 to see it.
+nothing else is logged. Watch `access_log` for `status_code` 503 with `outcome`
+`completed` to see it: the timeout's 503 says `timed_out`, and a client that
+left says `client_gone`.
 
 **`ws_credential_invalid_log` and `ws_connection_forbidden_log` are Tuesday.** A
 token expired under an open connection, somebody signed out on another tab, a
@@ -272,8 +274,14 @@ answering.
 
 **The failure records say what the client got, in `outcome`.** `panic_log`,
 `nil_response_log`, `stream_failed_log`, `response_encode_failed_log`,
-`response_func_failed_log` and `pipeline_failure_log` all carry it, whether the
-recovery middleware or the pipeline itself caught the failure:
+`response_func_failed_log` and `pipeline_failure_log` all carry it. The pipeline
+catches every one of these failures itself, panics included (no middleware
+recovers them; `globalMiddlewareChain` in
+[internal/app/http/global_middlewares.go](internal/app/http/global_middlewares.go)
+says why), so `outcome` is what it knows the client received, and the
+`access_log` of the same request says the same. `default_response` is the one
+value only the failure records carry: the access log says how the answer ended,
+not which response it was.
 
 | `outcome` | What the client got |
 |---|---|
@@ -288,11 +296,40 @@ failure cut it. A stream that failed because its client went away is not
 recorded at all: that is how an event stream ordinarily ends, when a browser tab
 closes. A panic is recorded whoever was listening.
 
-**A streamed response's `access_log` says 200 even when the stream failed.** The
-access record is written when the handler returns, before the body is streamed,
-so it cannot know how the stream went. A stream that failed leaves a
-`stream_failed_log` or a `panic_log` for the same request; look for those, not
-for the status.
+**`access_log` is written once the answer has been written, with what the client
+was sent.** It is the pipeline's `OnServed` (`logServed` in
+[internal/app/http/logging.go](internal/app/http/logging.go)), so it holds the
+500 that replaced a body that could not be encoded, the timeout's 503 and a
+stream cut short, not what the handler returned. Its fields are `method`, `path`
+(without the query string, which can carry secrets), `status_code`, `outcome`,
+`duration_ms`, `bytes` (the body bytes written: 0 for HEAD), `remote_addr` and
+`user_agent`. It stays at INFO whatever happened: a failure has its own ERROR
+record above, and raising this one too would fire every failure's alert twice.
+
+> **⚠ `status_code` is the status sent, and a streamed response that failed after
+> its first byte has the status it started with — 200 most often.** That is what
+> the client received before the connection was cut. **Count failed requests by
+> `outcome`, not by `status_code` alone.**
+
+| `outcome` | What the client got |
+|---|---|
+| `completed` | The response, written to its end. This is not "succeeded": a 404 or a 500 the handler returned completed too |
+| `internal_error` | The pipeline's 500, in place of the handler's answer |
+| `aborted` | A cut connection: part of a streamed body, or nothing at all (`status_code` 0) |
+| `timed_out` | The timeout's 503 |
+| `client_gone` | Nothing more: the client had left before the answer ended. `status_code` is what was written to the connection it left, which can be the timeout's 503 |
+
+A request failed on this side when its `outcome` is `internal_error`, `aborted`
+or `timed_out`, or when it is `completed` with a `status_code` of 500 or more.
+Leave `client_gone` out of an error rate: a closed tab, a cancelled fetch and the
+end of every event stream look like that, and say nothing about the server. A
+panic is in `panic_log` whoever was listening.
+
+The access log covers every request the HTTP pipeline answers, the 404 of a path
+no endpoint is at included. Two kinds of request never reach the pipeline and are
+not in it: those `http.ServeMux` answers with a 307 for an unclean path (`//`,
+`.` or `..`; the request it redirects to is recorded), and WebSocket handshakes,
+which the WebSocket router answers on its own.
 
 **`stream_failed_log` is a rate alert; the other failure records page.** A nil
 response, a body that cannot be encoded and a broken response function are
@@ -304,7 +341,7 @@ an upgrade: the record carries the `kind`, and `logPipelineFailure` in
 [internal/app/http/logging.go](internal/app/http/logging.go) wants a case for it.
 
 A failure in building or writing the timeout's 503 comes without the request,
-since the handler may still be using it: that record has no `method`, `url` or
+since the handler may still be using it: that record has no `method`, `path` or
 `remote_addr`.
 
 **`initiator_header_malformed_log` names a producer that broke the convention.**
@@ -348,6 +385,38 @@ An endpoint that takes another media type, a file upload for one, is not
 declared with `restkit` today. Write it as a plain `rest.Controller` that
 implements `rest.BodyTypes`; the `rest` README's "Request Bodies" section shows
 how.
+
+### Paths, methods and HEAD
+
+A request no endpoint takes is answered by the pipeline itself, in the same
+error envelope as every other error:
+
+```
+# GET /nope
+# HTTP/1.1 404 Not Found
+# {"error":{"code":"not_found","message":"no endpoint is served at this path"}}
+
+# DELETE /users/1 (the module at /users/{id} answers GET and PATCH)
+# HTTP/1.1 405 Method Not Allowed
+# Allow: GET, HEAD, PATCH
+# {"error":{"code":"method_not_allowed","message":"the endpoint at this path does not answer this method"}}
+```
+
+- **The 404 goes through the global middlewares**, CORS included, so a browser
+  can read it, and it is in the `access_log`. A request whose credential does not
+  hold is refused with the 401 first, before any path is looked for.
+- **The 405 comes after the global middlewares and the module's own**, and lists
+  the methods the module answers in `Allow`. No endpoint's `Security` is
+  consulted, since no endpoint answers the method.
+- **HEAD is answered by the GET endpoint**, with the headers GET would get and no
+  body. The endpoint has nothing to do for it, and its `Security` applies as for
+  GET; the `access_log` says `bytes` 0. A streamed body is not run for HEAD, so
+  the headers it would set as it starts are not sent, and a stream that would
+  fail before its first byte is answered 200 to HEAD.
+- **A module meant to answer the root path alone is registered at `/{$}`.** The
+  404 is registered at `/`, and a module at `/`, or at `/{name...}`, which takes
+  the same requests, would take every path: the server refuses to start, saying
+  so.
 
 ### 誰が呼べるか: `Security`
 
