@@ -257,8 +257,7 @@ An API key store that cannot be reached — the built-in one in Redis or a
 database (`AUTH_KEYSTORE`), or a `KeyStore` of your own — has no record of its
 own on the HTTP side: a request presenting a key is answered with a 503 and
 nothing else is logged. Watch `access_log` for `status_code` 503 with `outcome`
-`completed` to see it: the timeout's 503 says `timed_out`, and a client that
-left says `client_gone`.
+`completed` to see it: the timeout's 503 says `timed_out` instead.
 
 **`ws_credential_invalid_log` and `ws_connection_forbidden_log` are Tuesday.** A
 token expired under an open connection, somebody signed out on another tab, a
@@ -317,7 +316,7 @@ record above, and raising this one too would fire every failure's alert twice.
 | `internal_error` | The pipeline's 500, in place of the handler's answer |
 | `aborted` | A cut connection: part of a streamed body, or nothing at all (`status_code` 0) |
 | `timed_out` | The timeout's 503 |
-| `client_gone` | Nothing more: the client had left before the answer ended. `status_code` is what was written to the connection it left, which can be the timeout's 503 |
+| `client_gone` | Nothing more: the client had left before the answer ended. One that left while its handler was still running was sent nothing, and `status_code` is 0 (with `HTTP_HANDLER_TIMEOUT` set, as it is by default); otherwise `status_code` is what was written to the connection it left |
 
 A request failed on this side when its `outcome` is `internal_error`, `aborted`
 or `timed_out`, or when it is `completed` with a `status_code` of 500 or more.
@@ -2372,6 +2371,11 @@ The answer is `restkit.TimeoutResponse`, built for each request by
 `newHTTPPipeline` in [internal/app/http/http.go](internal/app/http/http.go). A
 handler that fails after it was sent is still recorded, with
 `outcome = "timed_out"` (see [What to alert on](#what-to-alert-on)).
+
+A client that leaves while its handler is still running ends the wait as well,
+and is sent nothing, since nobody is left to read it: its `access_log` says
+`client_gone` with `status_code` 0, and a handler that fails afterwards is
+recorded with `outcome = "client_gone"`.
 
 **A streamed body keeps the request's deadline.** The timeout does not cut a
 stream short by itself, but `r.Context()` is still the context with the

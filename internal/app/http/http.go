@@ -40,7 +40,12 @@ func NewHTTPApp(envVal *string) func(lc dikit.LC, shutdowner dikit.Shutdowner, h
 		}
 
 		httpSrv := &http.Server{
-			Addr:    fmt.Sprintf(":%d", params.Server.Port),
+			Addr: fmt.Sprintf(":%d", params.Server.Port),
+			// A handler of your own wrapped around mux (tracing, error
+			// reporting) must panic again with http.ErrAbortHandler rather than
+			// recover it: the pipeline raises it to abandon a response, and
+			// answering it would turn a stream cut short into a response that
+			// looks complete.
 			Handler: mux,
 			// Layer 1: コネクションレベルのタイムアウト（configから取得）
 			ReadHeaderTimeout: params.Server.ReadHeaderTimeout,
