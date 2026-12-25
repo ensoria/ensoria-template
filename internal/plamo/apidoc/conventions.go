@@ -25,6 +25,50 @@ type Conventions struct {
 	CORS              *CORS    `json:"cors,omitempty"`
 	CommonError       *Schema  `json:"common_error,omitempty"` // 全エンドポイント共通のエラー本文形
 	GlobalMiddlewares []string `json:"global_middlewares,omitempty"`
+	// FrameworkResponses are the answers the application gives on its own
+	// behalf rather than an endpoint's: the refusals of the global middlewares
+	// and the answers of the HTTP pipeline itself. Their body is CommonError.
+	//
+	// A client's shared error handling has to expect them from endpoints that
+	// declare none of them, which is why they are published once, here.
+	FrameworkResponses []*FrameworkResponse `json:"framework_responses,omitempty"`
+	// HeadServedAsGet reports that every endpoint answering GET answers HEAD
+	// too, with the same status and headers and no body. Those HEAD operations
+	// are not listed as endpoints of their own.
+	HeadServedAsGet bool `json:"head_served_as_get,omitempty"`
+}
+
+// FrameworkResponse is one answer the application gives on its own behalf: a
+// global middleware refusing a request, or the HTTP pipeline answering a
+// request no endpoint took or none finished. Its body is the common error
+// shape, with Code in it.
+//
+// Unmatched, Methods, WithBody and Secured say which requests it can answer.
+// All of them unset means every request an endpoint takes.
+//
+// The same status and code can appear more than once, when the application
+// gives them for different reasons to different requests.
+type FrameworkResponse struct {
+	Status int    `json:"status"`
+	Code   string `json:"code"`
+	// Condition says what makes the application answer so.
+	Condition string `json:"condition"`
+	// CallerAction says what a caller should do about it.
+	CallerAction string `json:"caller_action,omitempty"`
+	// Headers are the response headers a caller acts on, such as the Allow
+	// header of a 405.
+	Headers []ResponseHeader `json:"headers,omitempty"`
+	// Unmatched marks an answer to a request no endpoint takes: one to a path
+	// no endpoint is at, or with a method none of the endpoints at its path
+	// answers. It belongs to no endpoint.
+	Unmatched bool `json:"unmatched,omitempty"`
+	// Methods limits it to requests with these methods. Empty means any.
+	Methods []string `json:"methods,omitempty"`
+	// WithBody limits it to requests that carry a body.
+	WithBody bool `json:"with_body,omitempty"`
+	// Secured limits it to endpoints that need a verified caller: those whose
+	// security is not public.
+	Secured bool `json:"secured,omitempty"`
 }
 
 // SecurityScheme は資格情報の提示方式1つ。

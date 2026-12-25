@@ -30,14 +30,20 @@ type globalMiddlewareDeps struct {
 }
 
 // globalMiddleware is one link of the chain: the name it is known by outside
-// this package, and how to build it once its dependencies exist.
+// this package, how to build it once its dependencies exist, and what it
+// answers when it refuses a request.
 //
 // Build is a function rather than a ready middleware because the names are
 // needed where the dependencies are not — the document generator resolves no
 // configuration, opens no store and has no verifier, yet has to say what runs.
+//
+// Refusals describe, for the generated documentation, every answer the
+// middleware gives in place of the endpoint's. It is nil for one that refuses
+// nothing. It is a function so that each document gets values of its own.
 type globalMiddleware struct {
-	Name  string
-	Build func(deps *globalMiddlewareDeps) rest.Middleware
+	Name     string
+	Build    func(deps *globalMiddlewareDeps) rest.Middleware
+	Refusals func() []*apidoc.FrameworkResponse
 }
 
 // globalMiddlewareChain is the single statement of what runs on every request,
@@ -89,14 +95,16 @@ var globalMiddlewareChain = []globalMiddleware{
 		Build: func(d *globalMiddlewareDeps) rest.Middleware { return middleware.CORS(d.cors) },
 	},
 	{
-		Name:  apidoc.MiddlewareCSRF,
-		Build: func(d *globalMiddlewareDeps) rest.Middleware { return middleware.CSRF(d.crossOrigin) },
+		Name:     apidoc.MiddlewareCSRF,
+		Build:    func(d *globalMiddlewareDeps) rest.Middleware { return middleware.CSRF(d.crossOrigin) },
+		Refusals: crossOriginRefusals,
 	},
 	{
 		Name: apidoc.MiddlewareAuth,
 		Build: func(d *globalMiddlewareDeps) rest.Middleware {
 			return middleware.Auth(d.verifier, d.scopes, d.claims)
 		},
+		Refusals: authRefusals,
 	},
 }
 

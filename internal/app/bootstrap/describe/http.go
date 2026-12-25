@@ -73,6 +73,10 @@ func buildConventions(envVal string) *apidoc.Conventions {
 		// whose settings could not be read should still not be wrong about who
 		// may call what.
 		ScopeImplications: authApp.ScopeImplicationTable(),
+		// The rest pipeline answers HEAD with an endpoint's GET controller and
+		// drops the body, so describing HEAD once here keeps every GET endpoint
+		// from being listed twice. Not configuration either.
+		HeadServedAsGet: true,
 	}
 
 	params, err := registry.ModuleParams("default")
@@ -91,6 +95,10 @@ func buildConventions(envVal string) *apidoc.Conventions {
 		envVal: params.Server.PublicURLOrDefault(),
 	}
 	conv.SecuritySchemes = securitySchemes(params.Auth)
+	// Taken from the chain and the pipeline that answer them, with the timeout
+	// the server is given, so that a deployment without one is not told to
+	// expect its 503.
+	conv.FrameworkResponses = apphttp.FrameworkResponses(params.Server.HandlerTimeout)
 	conv.CORS = &apidoc.CORS{
 		AllowOrigin:      params.CORS.AllowOrigin(),
 		AllowMethods:     params.CORS.AllowMethods(),
