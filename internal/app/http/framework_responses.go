@@ -68,7 +68,8 @@ func pipelineResponses(handlerTimeout time.Duration) []*apidoc.FrameworkResponse
 
 	unsupported := frameworkResponse(restkit.UnsupportedMediaTypeResponse(),
 		"The request body is in a media type the endpoint does not accept.",
-		"Send the body as application/json.")
+		"Send the body in a media type the endpoint accepts: application/json, unless it says otherwise. "+
+			"On a POST or a PATCH, the Accept-Post or Accept-Patch header lists them.")
 	unsupported.WithBody = true
 	unsupported.Headers = []apidoc.ResponseHeader{
 		{Name: "Accept-Post", Meaning: "On a POST, the media types the endpoint accepts"},
@@ -81,13 +82,14 @@ func pipelineResponses(handlerTimeout time.Duration) []*apidoc.FrameworkResponse
 		unsupported,
 		frameworkResponse(restkit.InternalErrorResponse(),
 			"A failure on this side: a defect, or an error the endpoint did not classify.",
-			"The request may have taken effect in part. Repeat it only if it is safe to repeat, and report a failure that persists."),
+			"The request may have taken effect, wholly or in part. "+
+				"Repeat it only if the endpoint is idempotent; otherwise check its effect first."),
 	}
 	if handlerTimeout > 0 {
 		list = append(list, frameworkResponse(restkit.TimeoutResponse(),
 			fmt.Sprintf("The response was not computed within the handler timeout (%s).", handlerTimeout),
-			"The endpoint may still finish what it was asked to do after this answer. "+
-				"Before repeating a request that changes something, check whether it took effect."))
+			"Do not repeat it automatically: the endpoint may still finish what it was asked to do after this answer. "+
+				"Before repeating a request that changes something, wait a moment and check whether it took effect."))
 	}
 	return list
 }
@@ -103,11 +105,15 @@ func crossOriginRefusals() []*apidoc.FrameworkResponse {
 }
 
 // authRefusals are the answers of authentication (middleware.Auth). It refuses
-// only a credential that was presented: a request without one goes on, and an
-// endpoint that needs a caller answers that itself.
+// a token or an API key that could not be verified, and a credential that could
+// not be checked. A request without a credential, or with a session cookie whose
+// session has ended, goes on without a caller, and an endpoint that needs one
+// answers that itself (see securityRefusals).
 func authRefusals() []*apidoc.FrameworkResponse {
 	unauthenticated := frameworkResponse(restkit.UnauthenticatedResponse(),
-		"A credential was presented and could not be verified. It is refused on every endpoint, public ones included.",
+		"A token or an API key was presented and could not be verified. It is refused on every endpoint, public ones included. "+
+			"(A session cookie whose session has ended is not refused: the browser is told to drop it, "+
+			"and the request goes on without a caller.)",
 		"Obtain a new credential, or send the request without one to a public endpoint. "+
 			"Repeating it with the same credential does not help.")
 	unauthenticated.Headers = []apidoc.ResponseHeader{
@@ -117,8 +123,8 @@ func authRefusals() []*apidoc.FrameworkResponse {
 	return []*apidoc.FrameworkResponse{
 		unauthenticated,
 		frameworkResponse(restkit.UnavailableResponse(),
-			"A credential was presented and could not be checked, because the store that holds the answer did not respond.",
-			"Repeat the request later. The credential is not known to be bad: keep it."),
+			"A credential was presented and could not be checked, because the store of sessions or API keys did not respond.",
+			"Nothing was done. Repeat the request later. The credential is not known to be bad: keep it, and do not sign out."),
 	}
 }
 
@@ -127,8 +133,9 @@ func authRefusals() []*apidoc.FrameworkResponse {
 // public endpoint runs no check, so neither is given by one.
 func securityRefusals() []*apidoc.FrameworkResponse {
 	unauthenticated := frameworkResponse(restkit.UnauthenticatedResponse(),
-		"No credential was presented to an endpoint that needs a caller.",
-		"Send the request with a credential.")
+		"No credential was presented to an endpoint that needs a caller, "+
+			"or the session cookie presented has ended (the response also tells the browser to drop it).",
+		"Sign in again, or obtain a credential, and send the request with it.")
 	unauthenticated.Secured = true
 	unauthenticated.Headers = []apidoc.ResponseHeader{
 		{Name: "WWW-Authenticate", Meaning: "How to authenticate (Bearer)"},
